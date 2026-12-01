@@ -647,19 +647,37 @@ async def scrape_passport(pw) -> list[dict]:
                 print(f"      href={href[:70]}")
                 print(f"      container={container_txt!r}")
 
-        # Page through all results. The board uses a pager; click the "next"
-        # control until it's gone/disabled. Safety cap prevents infinite loops.
-        MAX_PAGES = 25
-        for _ in range(MAX_PAGES):
+        # Page through ALL results. PASSPort's board is an SPA pager, so a naive
+        # "click Next until it's gone" was silently capping us at the first page
+        # or two: a Next click that quietly no-ops looked the same as "done", so
+        # live solicitations on deeper pages (e.g. 84127P0003) never got seen. Now
+        # we (a) log per-page link/new counts, (b) CONFIRM the page actually
+        # changed after each Next by watching the first row's href, and stop only
+        # when there's no Next OR the page didn't advance.
+        MAX_PAGES = 40
+
+        async def _first_href():
+            fl = await page.query_selector_all(
+                "a[href*='process_manage_extranet'], a[href*='/bpm/']")
+            return ((await fl[0].get_attribute("href")) if fl else None), len(fl)
+
+        pages_done = 0
+        for _pg in range(MAX_PAGES):
+            before = len(_seen_keys)
+            prev_href, n_links = await _first_href()
             await _harvest_current_page()
-            # Find an enabled "next page" control. PASSPort's real pager (per
-            # DIAG) is an aria-label='Next' button with class 'ui button icon';
-            # it disables via a 'disabled' class/attr when on the last page.
+            pages_done += 1
+            if _os.environ.get("DIAG"):
+                print(f"[PASSPort DIAG] page {pages_done}: {n_links} links, "
+                      f"{len(_seen_keys) - before} new (total {len(_seen_keys)})")
+            # Find an enabled "next page" control (several markup variants).
             nxt = None
             for sel in ("[aria-label*='Next']:not([disabled])",
                         "button[aria-label*='Next']",
                         "a[aria-label*='Next']",
-                        ".iv-page [aria-label*='Next']"):
+                        ".iv-page [aria-label*='Next']",
+                        "[class*='pager'] [class*='next']",
+                        "a[rel='next']", "li[class*='next'] a"):
                 cand = await page.query_selector(sel)
                 if cand:
                     cls = (await cand.get_attribute("class")) or ""
@@ -671,12 +689,32 @@ async def scrape_passport(pw) -> list[dict]:
                     nxt = cand
                     break
             if not nxt:
+                if _os.environ.get("DIAG"):
+                    pagers = await page.query_selector_all(
+                        "[class*='pag'], [aria-label*='age'], nav, [class*='pager']")
+                    print(f"[PASSPort DIAG] no Next control after page "
+                          f"{pages_done}; pager-like els: {len(pagers)}")
                 break
             try:
                 await nxt.click()
-                await page.wait_for_timeout(2500)  # let the next page render
             except Exception:
                 break
+            # Confirm the page REALLY advanced: wait until the first row's href
+            # changes. A no-op click never changes it → stop instead of spinning
+            # on the same page (which is what silently capped coverage before).
+            changed = False
+            for _w in range(16):
+                await page.wait_for_timeout(500)
+                cur_href, _ = await _first_href()
+                if cur_href and cur_href != prev_href:
+                    changed = True
+                    break
+            if not changed:
+                if _os.environ.get("DIAG"):
+                    print(f"[PASSPort DIAG] page didn't change after Next on "
+                          f"page {pages_done}; stopping")
+                break
+        print(f"[PASSPort] paged {pages_done} page(s), {len(_seen_keys)} unique")
 
         # ── Past-due safety net. The harvest already drops rows flagged
         # "Bid due date has passed" / dead-status, and reads the due date

@@ -90,6 +90,15 @@ def _bonfire_is_commodity(title: str, dept: str = "") -> bool:
     return bool(_COMMODITY_RE.search(title)) and not _NONCOMMODITY_RE.search(title)
 
 
+# PASSPort tags every solicitation with an Industry in the browse row. "Goods -
+# ..." (e.g. "Goods - Construction Related" on "Bridge Grid Deck Panels") means
+# buying materials/equipment/supplies — not design/engineering work — so those
+# rows are dropped. The dash form is the Industry-column format, so it won't clip
+# a title like "goods movement" (a legit transportation-planning term).
+PASSPORT_DROP_GOODS = True
+_PASSPORT_GOODS_RE = re.compile(r"\bgoods\s*-", re.I)
+
+
 # ─── 1. PANYNJ Bonfire ────────────────────────────────────────────────────────
 
 async def _scrape_bonfire_portal(pw, portal_url: str, base_url: str,
@@ -520,6 +529,15 @@ async def scrape_passport(pw) -> list[dict]:
                         "cancelled", "canceled", "awarded", "not awarded",
                         "selections made", "selection made", "under evaluation",
                         "expired", "withdrawn"))):
+                continue
+
+            # GOODS / commodity procurements — buying materials, equipment or
+            # supplies (e.g. "Bridge Grid Deck Panels", Industry "Goods -
+            # Construction Related") — are not design/engineering work. PASSPort
+            # shows the Industry in the row text, so drop any "Goods - <x>" row.
+            if PASSPORT_DROP_GOODS and _PASSPORT_GOODS_RE.search(low):
+                if _osd.environ.get("DIAG"):
+                    print(f"[PASSPort] drop goods/commodity: {full[:90]!r}")
                 continue
 
             # PUBLIC link. The title anchor we key off is the vendor "Edit"/

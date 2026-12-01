@@ -654,7 +654,13 @@ async def scrape_passport(pw) -> list[dict]:
         # we (a) log per-page link/new counts, (b) CONFIRM the page actually
         # changed after each Next by watching the first row's href, and stop only
         # when there's no Next OR the page didn't advance.
-        MAX_PAGES = 40
+        # The public browse is large (600+ solicitations, 15/page) but only a
+        # handful match our keywords. Page until we hit the end OR go several
+        # pages with nothing new — that stop tolerates the observed scatter
+        # (relevant items had gaps of up to ~3 empty pages between them) while
+        # not grinding dozens of all-irrelevant pages. Hard cap as a backstop.
+        MAX_PAGES = 60
+        EMPTY_STREAK_STOP = 8
 
         async def _first_href():
             fl = await page.query_selector_all(
@@ -662,14 +668,22 @@ async def scrape_passport(pw) -> list[dict]:
             return ((await fl[0].get_attribute("href")) if fl else None), len(fl)
 
         pages_done = 0
+        empty_streak = 0
         for _pg in range(MAX_PAGES):
             before = len(_seen_keys)
             prev_href, n_links = await _first_href()
             await _harvest_current_page()
             pages_done += 1
+            new_count = len(_seen_keys) - before
             if _os.environ.get("DIAG"):
                 print(f"[PASSPort DIAG] page {pages_done}: {n_links} links, "
-                      f"{len(_seen_keys) - before} new (total {len(_seen_keys)})")
+                      f"{new_count} new (total {len(_seen_keys)})")
+            empty_streak = empty_streak + 1 if new_count == 0 else 0
+            if empty_streak >= EMPTY_STREAK_STOP:
+                if _os.environ.get("DIAG"):
+                    print(f"[PASSPort DIAG] {empty_streak} pages with nothing new"
+                          f" — stopping at page {pages_done}")
+                break
             # Find an enabled "next page" control (several markup variants).
             nxt = None
             for sel in ("[aria-label*='Next']:not([disabled])",

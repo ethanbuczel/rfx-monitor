@@ -112,6 +112,36 @@ def _strong_relevant(title: str) -> bool:
     return any(p in t for p in _STRONG_RELEVANT)
 
 
+# Words that signal PROFESSIONAL / design-engineering services (GPI's lane) as
+# opposed to a pure physical-construction build bid. Used to keep "potential
+# contract" OFF title-only items that merely name construction work (e.g.
+# "Rehabilitation of X Bridge", "Taxiway Rehabilitation") with no services word —
+# those are contractor bids, not design opportunities. A match keeps "relevant";
+# no match caps the item at "unknown" (still shown, just not flagged as a lead).
+_ENG_HINT_PHRASES = (
+    "design", "engineer", "architect", "a/e", "a-e",
+    "inspection", "construction support", "construction management",
+    "construction administration", "construction manager", "resident engineer",
+    "clerk of the works", "planning", "study", "studies", "survey",
+    "consultant", "consulting", "feasibility", "analysis", "modeling",
+    "scoping", "data collection", "term agreement", "on-call", "on call",
+    "task order", "idiq", "design-build", "design build", "progressive design",
+    "action plan", "master plan", "owner's rep", "owners rep",
+    "program management", "project management", "td/css", "cm/cpm",
+    "cm at risk", "cm/gc",
+)
+_ENG_HINT_ACRONYM_RE = re.compile(r"\b(CEI|PMC|REI|RDSA|DSA)\b")
+
+
+def _has_eng_hint(title: str) -> bool:
+    """True if the title carries a design/engineering/professional-services
+    signal (so it's a real potential contract, not just a construction build)."""
+    t = title or ""
+    if any(p in t.lower() for p in _ENG_HINT_PHRASES):
+        return True
+    return bool(_ENG_HINT_ACRONYM_RE.search(t))
+
+
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
     """Extract text from a PDF's bytes by writing to a TEMP file, reading it,
     and deleting it (nothing is kept on disk or committed to the repo). Tries
@@ -228,9 +258,18 @@ def _traffic_prompt(context: str) -> str:
         "inspection and engineering across ALL modes, rail and transit included. "
         "Do NOT reject something merely because it is 'rail' or 'transit' rather "
         "than 'highway/road'.\n"
-        "- Bridge, highway, and roadway projects (design, inspection, or "
-        "design-build) → RELEVANT, since traffic engineering (signals, "
-        "signing, markings, MOT) is part of that work.\n"
+        "- Bridge, highway, and roadway projects → RELEVANT when the "
+        "opportunity is for a PROFESSIONAL SERVICE the firm performs — design, "
+        "engineering, inspection (CEI/CI), construction management/support, "
+        "resident engineering, planning, studies, surveys, or design-build. "
+        "BUT a listing that is purely the physical CONSTRUCTION work itself — a "
+        "contractor's build bid such as 'Rehabilitation of X Bridge', 'Taxiway "
+        "Rehabilitation', 'Resurfacing of Roads', 'Replacement of Y', "
+        "'Installation of Z' — with NO design/engineering/inspection/CM/planning "
+        "component is NOT a potential contract for this DESIGN firm (contractors "
+        "bid those). When you can see only the TITLE and it names just the "
+        "construction with no professional-services word, answer 'unknown', not "
+        "'relevant'.\n"
         "- DRAINAGE for a HIGHWAY/ROADWAY context (roadway drainage, storm "
         "drainage, culverts, catch basins, roadway stormwater, ditches, a "
         "drainage term agreement under a DOT/highway work class) IS civil/"
@@ -418,7 +457,7 @@ def classify_results(results: list[dict]) -> list[dict]:
         print(f"[classify] batch failed ({e}) — leaving items unannotated.")
         return results
 
-    n_notrel = n_rel = n_rescued = n_sub = n_strong = n_far = 0
+    n_notrel = n_rel = n_rescued = n_sub = n_strong = n_far = n_capped = 0
     for idx, (verdict, reason, had_detail, is_sub, is_far) in verdicts.items():
         item = results[idx]
         # SAFEGUARD: never filter out an item the AI could only see the TITLE of.
@@ -447,6 +486,23 @@ def classify_results(results: list[dict]) -> list[dict]:
             if not reason:
                 reason = "clear traffic/engineering scope in title"
             n_strong += 1
+
+        # ENGINEERING-HINT CAP (title-only): "potential contract" is reserved for
+        # opportunities whose TITLE signals professional/design work. When we only
+        # saw the title and it names just physical construction (e.g.
+        # "Rehabilitation of X Bridge", "Taxiway Rehabilitation", "Resurfacing of
+        # Roads") with NO design/engineering/inspection/CM/planning/study/
+        # consulting/term-agreement/design-build signal, it's a contractor build
+        # bid, not a design lead — so cap it at "unknown" (still shown in the main
+        # view, just not flagged green). Only title-only + traffic runs: a
+        # detail-page read is trusted, and CM has its own prompt.
+        if (verdict == "relevant" and not had_detail
+                and _PROMPT_BUILDER is _traffic_prompt
+                and not _has_eng_hint(item.get("title", ""))):
+            verdict = "unknown"
+            reason = ("construction/build scope; no design/engineering-services "
+                      "signal in title")
+            n_capped += 1
 
         # Annotations that STAY in the main view but add context to the reason
         # line: a field-work sub ad, and a location clearly outside the firm's
@@ -495,6 +551,7 @@ def classify_results(results: list[dict]) -> list[dict]:
           f"{len(results) - n_rel - n_notrel} unmarked, of {len(results)}"
           + (f" ({n_rescued} title-only kept in main view)" if n_rescued else "")
           + (f" ({n_strong} upgraded by strong-title rule)" if n_strong else "")
+          + (f" ({n_capped} capped to unknown — no eng-services hint)" if n_capped else "")
           + (f" [{n_sub} flagged sub/field-work]" if n_sub else "")
           + (f" [{n_far} flagged far-from-region]" if n_far else "")
           + ".")

@@ -615,8 +615,8 @@ def build_html(results: list[dict]) -> str:
         if tonly:
             reason = (reason + " (title only)").strip() if reason else "title only"
         elif tonly is False:
-            reason = ((reason + " (read the solicitation)").strip()
-                      if reason else "read the solicitation")
+            reason = ((reason + " (solicitation was used for classification)").strip()
+                      if reason else "solicitation was used for classification")
         reason_html = f" <span style='color:#868e96'>— {reason}</span>" if reason else ""
         dot = (f"<span style='display:inline-block;width:9px;height:9px;"
                f"border-radius:50%;background:{color};margin-right:5px;"

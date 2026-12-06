@@ -150,6 +150,16 @@ _CONSTRUCTION_TITLE_RE = re.compile(
     r"demolition|structural concrete|concrete work|roof replacement|"
     r"steel erection|deck replacement|superstructure|replacement of)\b", re.I)
 
+# Green infrastructure: the firm DESIGNS it, it doesn't INSTALL it. A title that
+# names green (stormwater) infrastructure but carries no design/engineering signal
+# is the installation/construction of it (e.g. "Installation of green infrastructure
+# at various NYC Parks") → not design work. A "Design Services … for Green
+# Infrastructure" title has an engineering hint and is handled as green before this
+# ever runs. Treated as authoritative (like a portal category) so it greys even
+# when the AI's detail read called it relevant — resolving the park-vs-street
+# flip-flop by routing ALL GI installation to Not Design Work.
+_GI_INSTALL_RE = re.compile(r"green\s+(?:stormwater\s+)?infrastructure", re.I)
+
 
 def _is_construction_category(item: dict) -> bool:
     """True when the SOURCE's own category classifies this as construction — the
@@ -465,7 +475,7 @@ def classify_results(results: list[dict]) -> list[dict]:
 
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
-        print("[classify] OPENROUTER_API_KEY not set — skipping.")
+        print("[classify] OPENROUTER_API_KEY not set - skipping.")
         return results
 
     verdicts = {}
@@ -482,7 +492,7 @@ def classify_results(results: list[dict]) -> list[dict]:
                 except Exception:
                     verdicts[idx] = ("unknown", "", False, False, False)
     except Exception as e:
-        print(f"[classify] batch failed ({e}) — leaving items unannotated.")
+        print(f"[classify] batch failed ({e}) - leaving items unannotated.")
         return results
 
     n_notrel = n_rel = n_rescued = n_sub = n_strong = n_far = n_capped = 0
@@ -505,13 +515,18 @@ def classify_results(results: list[dict]) -> list[dict]:
         forced_constr = False
         if _PROMPT_BUILDER is _traffic_prompt and not _has_eng_hint(title):
             cat_constr = _is_construction_category(item)
+            gi_install = bool(_GI_INSTALL_RE.search(title))
             title_constr = bool(_CONSTRUCTION_TITLE_RE.search(title))
-            if cat_constr or (title_constr
-                              and not (had_detail and verdict == "relevant")):
+            # Category and GI-installation are authoritative (override even a
+            # detail-read "relevant"); a plain construction-word title defers to
+            # a detail read that judged it relevant.
+            if (cat_constr or gi_install
+                    or (title_constr and not (had_detail and verdict == "relevant"))):
+                why = ("portal category" if cat_constr
+                       else "green-infrastructure installation" if gi_install
+                       else "title")
                 verdict = "not_relevant"
-                reason = ("construction/build work ("
-                          + ("portal category" if cat_constr else "title")
-                          + "); not design/engineering")
+                reason = f"construction/build work ({why}); not design/engineering"
                 forced_constr = True
                 n_constr += 1
 
@@ -608,7 +623,7 @@ def classify_results(results: list[dict]) -> list[dict]:
           + (f" ({n_rescued} title-only kept in main view)" if n_rescued else "")
           + (f" ({n_strong} upgraded by strong-title rule)" if n_strong else "")
           + (f" ({n_capped} capped to unknown — no eng-services hint)" if n_capped else "")
-          + (f" ({n_constr} → not-design: construction)" if n_constr else "")
+          + (f" ({n_constr} to not-design: construction)" if n_constr else "")
           + (f" [{n_sub} flagged sub/field-work]" if n_sub else "")
           + (f" [{n_far} flagged far-from-region]" if n_far else "")
           + ".")

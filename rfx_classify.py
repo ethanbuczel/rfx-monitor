@@ -142,6 +142,27 @@ def _has_eng_hint(title: str) -> bool:
     return bool(_ENG_HINT_ACRONYM_RE.search(t))
 
 
+# Unambiguous CONSTRUCTION-build words in a title (the physical work a contractor
+# bids, not design). Deliberately omits "installation" (street green-infrastructure
+# is "installation of green infrastructure" and IS relevant) and bare "repair".
+_CONSTRUCTION_TITLE_RE = re.compile(
+    r"\b(rehabilitation|reconstruction|resurfacing|re-?paving|paving|milling|"
+    r"demolition|structural concrete|concrete work|roof replacement|"
+    r"steel erection|deck replacement|superstructure|replacement of)\b", re.I)
+
+
+def _is_construction_category(item: dict) -> bool:
+    """True when the SOURCE's own category classifies this as construction — the
+    most reliable signal. PANYNJ tags a 'Construction Contracts' department;
+    BidNet prefixes an Invitation for Bid with 'IFB' (sealed low-bid construction,
+    vs an 'RFP'/'RFQ' which is a services solicitation)."""
+    dept = (item.get("department") or "").lower()
+    if "construction contract" in dept:
+        return True
+    blob = f"{item.get('title','')} {item.get('extra','')}"
+    return bool(re.search(r"\bIFB\b", blob))
+
+
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
     """Extract text from a PDF's bytes by writing to a TEMP file, reading it,
     and deleting it (nothing is kept on disk or committed to the repo). Tries
@@ -270,6 +291,13 @@ def _traffic_prompt(context: str) -> str:
         "bid those). When you can see only the TITLE and it names just the "
         "construction with no professional-services word, answer 'unknown', not "
         "'relevant'.\n"
+        "- USE THE SOLICITATION'S OWN CATEGORY when it is visible. An Invitation "
+        "for Bid (IFB), a 'Construction Contracts' category, or a sealed low-bid "
+        "construction procurement is the physical BUILD work → NOT_RELEVANT "
+        "(unless it is design-build / CM-at-risk, or explicitly names a "
+        "professional design/engineering/inspection/CM service). An RFP or RFQ "
+        "for design, engineering, inspection, construction management, or "
+        "planning is professional services → RELEVANT.\n"
         "- DRAINAGE for a HIGHWAY/ROADWAY context (roadway drainage, storm "
         "drainage, culverts, catch basins, roadway stormwater, ditches, a "
         "drainage term agreement under a DOT/highway work class) IS civil/"
@@ -458,14 +486,42 @@ def classify_results(results: list[dict]) -> list[dict]:
         return results
 
     n_notrel = n_rel = n_rescued = n_sub = n_strong = n_far = n_capped = 0
+    n_constr = 0
     for idx, (verdict, reason, had_detail, is_sub, is_far) in verdicts.items():
         item = results[idx]
+        title = item.get("title", "")
+
+        # CONSTRUCTION → NOT DESIGN WORK (traffic runs only). The firm sells
+        # DESIGN/engineering, not physical construction. If the title has an
+        # engineering-services signal (design, engineering, inspection, CM,
+        # planning, study, design-build, TD/CSS, REI, PMC, …) it's treated as an
+        # engineering job and this gate is skipped. Otherwise, when the source's
+        # own category says construction (an IFB, or a 'Construction Contracts'
+        # department) OR the title names unambiguous construction/build work, tag
+        # it not_relevant so it drops to the "Not Design Work" block. The category
+        # signal is authoritative; a construction-word title defers to a
+        # detail-page read that judged it relevant (we trust what the AI actually
+        # read). Design-build/CM-at-risk survive via the engineering-hint check.
+        forced_constr = False
+        if _PROMPT_BUILDER is _traffic_prompt and not _has_eng_hint(title):
+            cat_constr = _is_construction_category(item)
+            title_constr = bool(_CONSTRUCTION_TITLE_RE.search(title))
+            if cat_constr or (title_constr
+                              and not (had_detail and verdict == "relevant")):
+                verdict = "not_relevant"
+                reason = ("construction/build work ("
+                          + ("portal category" if cat_constr else "title")
+                          + "); not design/engineering")
+                forced_constr = True
+                n_constr += 1
+
         # SAFEGUARD: never filter out an item the AI could only see the TITLE of.
         # Without reading the actual solicitation, a "not_relevant" call is a
         # guess — and filtering on a guess is exactly the over-filtering to
         # avoid. Downgrade title-only "not_relevant" to "unknown" so it stays in
-        # the main view (as a potential contract) rather than the filtered block.
-        if verdict == "not_relevant" and not had_detail:
+        # the main view rather than the filtered block. (A construction item
+        # forced above is intentionally NOT rescued — that's the whole point.)
+        if verdict == "not_relevant" and not had_detail and not forced_constr:
             verdict = "unknown"
             n_rescued += 1
 
@@ -552,6 +608,7 @@ def classify_results(results: list[dict]) -> list[dict]:
           + (f" ({n_rescued} title-only kept in main view)" if n_rescued else "")
           + (f" ({n_strong} upgraded by strong-title rule)" if n_strong else "")
           + (f" ({n_capped} capped to unknown — no eng-services hint)" if n_capped else "")
+          + (f" ({n_constr} → not-design: construction)" if n_constr else "")
           + (f" [{n_sub} flagged sub/field-work]" if n_sub else "")
           + (f" [{n_far} flagged far-from-region]" if n_far else "")
           + ".")

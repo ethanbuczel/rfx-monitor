@@ -622,7 +622,7 @@ def classify_results(results: list[dict]) -> list[dict]:
           f"{len(results) - n_rel - n_notrel} unmarked, of {len(results)}"
           + (f" ({n_rescued} title-only kept in main view)" if n_rescued else "")
           + (f" ({n_strong} upgraded by strong-title rule)" if n_strong else "")
-          + (f" ({n_capped} capped to unknown — no eng-services hint)" if n_capped else "")
+          + (f" ({n_capped} capped to unknown - no eng-services hint)" if n_capped else "")
           + (f" ({n_constr} to not-design: construction)" if n_constr else "")
           + (f" [{n_sub} flagged sub/field-work]" if n_sub else "")
           + (f" [{n_far} flagged far-from-region]" if n_far else "")

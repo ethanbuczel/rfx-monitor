@@ -142,7 +142,7 @@ def _pop_state(o: dict) -> str:
 
 def fetch_samgov() -> list[dict]:
     if not SAM_API_KEY:
-        print("[SAM.gov] No API key set — skipping.")
+        print("[SAM.gov] No API key set - skipping.")
         return []
 
     base = "https://api.sam.gov/prod/opportunities/v2/search"
@@ -291,7 +291,7 @@ def fetch_njdot() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[NJDOT] beautifulsoup4 not installed — skipping.")
+        print("[NJDOT] beautifulsoup4 not installed - skipping.")
         return []
     try:
         r = requests.get(NJDOT_URL, headers=HEADERS, timeout=40)
@@ -342,7 +342,7 @@ def fetch_nysdot() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[NYSDOT] beautifulsoup4 not installed — skipping.")
+        print("[NYSDOT] beautifulsoup4 not installed - skipping.")
         return []
     try:
         r = requests.get(NYSDOT_URL, headers=HEADERS, timeout=40)
@@ -399,7 +399,7 @@ def fetch_nyscr() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[NYSCR] beautifulsoup4 not installed — skipping.")
+        print("[NYSCR] beautifulsoup4 not installed - skipping.")
         return []
     try:
         r = requests.get(NYSCR_URL, headers=HEADERS, timeout=40)
@@ -471,7 +471,7 @@ def fetch_nassau() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[Nassau] beautifulsoup4 not installed — skipping.")
+        print("[Nassau] beautifulsoup4 not installed - skipping.")
         return []
     try:
         r = requests.get(NASSAU_URL, headers=HEADERS, timeout=40)
@@ -529,7 +529,7 @@ def fetch_mta() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[MTA] beautifulsoup4 not installed — skipping.")
+        print("[MTA] beautifulsoup4 not installed - skipping.")
         return []
 
     soup = BeautifulSoup(r.text, "html.parser")
@@ -747,7 +747,7 @@ def build_html(results: list[dict]) -> str:
 
 def send_email(html: str, count: int) -> None:
     if not (GMAIL_ADDRESS and GMAIL_APP_PASSWORD and RECIPIENT):
-        print("[email] Gmail creds/recipient missing — printing instead:\n")
+        print("[email] Gmail creds/recipient missing - printing instead:\n")
         print(html)
         return
     msg = MIMEMultipart("alternative")
@@ -784,7 +784,7 @@ def save_seen(keys: set) -> None:
     # still READ normally (so the test email's "new" tags look realistic); only
     # the write-back is skipped.
     if os.environ.get("SKIP_SEEN_WRITE"):
-        print("[seen] SKIP_SEEN_WRITE set — not writing seen file (test run).")
+        print("[seen] SKIP_SEEN_WRITE set - not writing seen file (test run).")
         return
     try:
         with open(SEEN_FILE, "w", encoding="utf-8") as f:

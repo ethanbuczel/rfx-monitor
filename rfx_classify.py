@@ -97,6 +97,14 @@ _STRONG_RELEVANT = (
     "resident engineering", "intelligent transportation", "complete streets",
     "traffic calming", "corridor study", "traffic study", "safety study",
     "construction and operations support",
+    # Multi-discipline branch scope: the PANYNJ-style on-call "___ DESIGN
+    # SERVICES" family and structural inspection. Unambiguous professional
+    # services → upgrade title-only "unknown" to green so Electrical/Structural
+    # match their Civil/Geotechnical siblings. Phrases kept specific ("design
+    # services") so a bare discipline word or an abatement job isn't swept in.
+    "electrical design services", "structural design services",
+    "civil design services", "geotechnical design services",
+    "structural steel inspection", "structural inspection",
 )
 _CLASSIFY_COMMODITY_RE = re.compile(
     r"\b(supply\s+and\s+deliver|furnish\s+and\s+deliver|purchase\s+of"
@@ -189,7 +197,7 @@ def _is_construction_category(item: dict) -> bool:
 # marine are out per the branch's scope; the AI prompt also marks them out, this
 # just makes the clear title-only cases grey instead of lingering yellow.
 _VERTICAL_RE = re.compile(
-    r"\b(architecture|architectural|building envelope|exterior wall|"
+    r"\b(building envelope|exterior wall|"
     r"curtain wall|facade|roofing|re-?roof(?:ing)?|roof replacement|"
     r"waterproofing|hvac|mechanical design|interior fit[- ]?out|"
     r"interior renovation|tenant alteration|tenant fit|elevator|escalator|"
@@ -609,7 +617,7 @@ def classify_results(results: list[dict]) -> list[dict]:
         # "relevant", and is NOT rescued for title-only items.
         if _PROMPT_BUILDER is _traffic_prompt and _is_vertical(title):
             verdict = "not_relevant"
-            reason = "vertical/building or marine work; branch does infrastructure only"
+            reason = "vertical/building or marine work; not in branch's scope"
             forced_out = True
             n_vert += 1
 
@@ -657,7 +665,7 @@ def classify_results(results: list[dict]) -> list[dict]:
                 and _strong_relevant(item.get("title", ""))):
             verdict = "relevant"
             if not reason:
-                reason = "clear traffic/engineering scope in title"
+                reason = "clear engineering-services scope in title"
             n_strong += 1
 
         # ENGINEERING-HINT CAP (title-only): "potential contract" is reserved for

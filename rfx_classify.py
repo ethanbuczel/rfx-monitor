@@ -166,6 +166,8 @@ def _is_construction_category(item: dict) -> bool:
     most reliable signal. PANYNJ tags a 'Construction Contracts' department;
     BidNet prefixes an Invitation for Bid with 'IFB' (sealed low-bid construction,
     vs an 'RFP'/'RFQ' which is a services solicitation)."""
+    if item.get("sol_type") == "Bid":   # BidNet Invitation for Bid = construction
+        return True
     dept = (item.get("department") or "").lower()
     if "construction contract" in dept:
         return True
@@ -512,8 +514,14 @@ def classify_results(results: list[dict]) -> list[dict]:
         # signal is authoritative; a construction-word title defers to a
         # detail-page read that judged it relevant (we trust what the AI actually
         # read). Design-build/CM-at-risk survive via the engineering-hint check.
+        # An RFP (professional-services solicitation, per the source's own type)
+        # is a potential lead even when its title only names the project ("Rehab
+        # of X Bridge") — so it must NOT be greyed as construction. This closes
+        # the title-only gap for BidNet / RFP-portal sources.
+        is_rfp = item.get("sol_type") == "RFP"
         forced_constr = False
-        if _PROMPT_BUILDER is _traffic_prompt and not _has_eng_hint(title):
+        if (_PROMPT_BUILDER is _traffic_prompt and not _has_eng_hint(title)
+                and not is_rfp):
             cat_constr = _is_construction_category(item)
             gi_install = bool(_GI_INSTALL_RE.search(title))
             title_constr = bool(_CONSTRUCTION_TITLE_RE.search(title))

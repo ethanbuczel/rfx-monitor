@@ -107,6 +107,24 @@ def _westchester_matches(*parts: str) -> bool:
     return any(k in blob for k in WESTCHESTER_EXTRA_KEYWORDS)
 
 
+def _bidnet_sol_type(title: str, row_text: str = "") -> str:
+    """Classify a BidNet listing by solicitation TYPE so the AI classifier can
+    tell a professional-services RFP from a construction Bid even when the title
+    only names the project (e.g. "Rehabilitation of X Bridge" with no "design"
+    word). BidNet pages are title-only to us (bot-blocked), so this type is the
+    only reliable design-vs-construction signal we get. Returns 'RFP', 'Bid', ''.
+      RFP/RFQ  = professional services (design, engineering, consulting) -> a lead
+      IFB/Bid  = sealed low-bid construction -> contractor work"""
+    blob = f"{title} {row_text}"
+    if re.search(r"\b(RFP|RFQ|request for proposals?|request for qualifications?|"
+                 r"request for expressions?)\b", blob, re.I):
+        return "RFP"
+    if re.search(r"\b(IFB|invitations? for bids?|invitations? to bids?|"
+                 r"sealed bids?|notices? to bidders?)\b", blob, re.I):
+        return "Bid"
+    return ""
+
+
 def scrape_bidnet_agency(name: str, slug: str, source: str) -> list[dict]:
     """Generic BidNet / Empire State Purchasing Group scraper for one agency.
     Reused across Westchester municipalities (and mirrors Brookhaven/Suffolk)."""
@@ -136,13 +154,20 @@ def scrape_bidnet_agency(name: str, slug: str, source: str) -> list[dict]:
                     row_text, re.I)
                 if dm:
                     due = dm.group(1)
-                out.append(result(source, name, title, href,
-                                  due=due, extra=row_text[:120]))
+                r = result(source, name, title, href,
+                           due=due, extra=row_text[:160])
+                st = _bidnet_sol_type(title, row_text)
+                if st:
+                    r["sol_type"] = st
+                out.append(r)
     except Exception as e:
         print(f"[{name}] Error: {e}")
     import os as _os
     if _os.environ.get("DIAG"):
         print(f"[Westchester DIAG] {name}: {len(out)} match(es) from {url}")
+        for r in out:
+            print(f"[Westchester DIAG]   type={r.get('sol_type','?')} | "
+                  f"{r['title'][:62]}")
     return out
 
 
@@ -194,8 +219,14 @@ def scrape_westchester_county_portal() -> list[dict]:
                 continue
 
             if _westchester_matches(title) or _westchester_matches(text):
-                out.append(result(SOURCE_WESTCHESTER, "Westchester County",
-                                  title, url, due=due))
+                r = result(SOURCE_WESTCHESTER, "Westchester County",
+                           title, url, due=due)
+                # The County portal is an RFP board (titles lead with "REQUEST
+                # FOR PROPOSALS/QUALIFICATIONS : …") — mark it so a project-named
+                # RFP isn't mistaken for construction.
+                st = _bidnet_sol_type(title, text) or "RFP"
+                r["sol_type"] = st
+                out.append(r)
     except Exception as e:
         print(f"[Westchester County Portal] Error: {e}")
 
@@ -454,8 +485,12 @@ def scrape_brookhaven() -> list[dict]:
                     row_text, re.I)
                 if dm:
                     due = dm.group(1)
-                out.append(result(SOURCE, "Town of Brookhaven", title, href,
-                                  due=due, extra=row_text[:120]))
+                r = result(SOURCE, "Town of Brookhaven", title, href,
+                           due=due, extra=row_text[:160])
+                st = _bidnet_sol_type(title, row_text)
+                if st:
+                    r["sol_type"] = st
+                out.append(r)
     except Exception as e:
         print(f"[Brookhaven] Error: {e}")
     return out

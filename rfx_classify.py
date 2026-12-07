@@ -175,6 +175,44 @@ def _is_construction_category(item: dict) -> bool:
     return bool(re.search(r"\bIFB\b", blob))
 
 
+# VERTICAL / out-of-scope work. The Melville branch does HORIZONTAL
+# infrastructure (traffic, civil, structural, electrical, environmental/geotech,
+# landscape arch) — "nothing vertical". A title that clearly names building /
+# vertical work (architecture, building envelope, roofing, HVAC/mechanical,
+# interiors, abatement, elevators) or MARINE/PORT work is not the branch's work
+# → route to "Not Design Work". Treated as authoritative (greys even a
+# detail-read "relevant"), BUT an infrastructure-discipline term in the same
+# title (electrical, structural, bridge, roadway, substation, landscape, …)
+# vetoes it — so "Electrical Distribution Room" or "Landscape Architectural
+# Design" stay in. Deliberately conservative: only unmistakable building/marine
+# words, so an infrastructure job is never greyed by accident. Mechanical and
+# marine are out per the branch's scope; the AI prompt also marks them out, this
+# just makes the clear title-only cases grey instead of lingering yellow.
+_VERTICAL_RE = re.compile(
+    r"\b(architecture|architectural|building envelope|exterior wall|"
+    r"curtain wall|facade|roofing|re-?roof(?:ing)?|roof replacement|"
+    r"waterproofing|hvac|mechanical design|interior fit[- ]?out|"
+    r"interior renovation|tenant alteration|tenant fit|elevator|escalator|"
+    r"asbestos|lead paint|lead abatement|abatement|"
+    r"marine|waterfront|bulkhead|dredging)\b", re.I)
+# Infrastructure-discipline terms that VETO the vertical call (keep the item).
+_VERTICAL_OVERRIDE_RE = re.compile(
+    r"\b(landscape|electrical|structural|civil|traffic|transportation|roadway|"
+    r"highway|bridge|drainage|stormwater|storm drain|sewer|water main|"
+    r"watermain|utility|substation|lighting|geotechnical|environmental|survey|"
+    r"culvert|retaining|rail|transit|pavement|sidewalk|curb|signal|pedestrian|"
+    r"bicycle|solar|photovoltaic|distribution)\b", re.I)
+
+
+def _is_vertical(title: str) -> bool:
+    """True when the title is unmistakably building/vertical or marine work AND
+    carries no infrastructure-discipline term that would keep it in scope."""
+    t = title or ""
+    if not _VERTICAL_RE.search(t):
+        return False
+    return not _VERTICAL_OVERRIDE_RE.search(t)
+
+
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
     """Extract text from a PDF's bytes by writing to a TEMP file, reading it,
     and deleting it (nothing is kept on disk or committed to the repo). Tries
@@ -257,16 +295,44 @@ def _fetch_detail_text(url: str) -> str:
 def _traffic_prompt(context: str) -> str:
     """Default domain prompt: TRAFFIC/transportation engineering."""
     return (
-        "You screen government procurement opportunities for a TRAFFIC "
-        "ENGINEERING consulting firm. Decide whether the opportunity is a "
-        "POTENTIAL CONTRACT for them.\n\n"
+        "You screen government procurement opportunities for the Melville, NY "
+        "branch of a MULTI-DISCIPLINE infrastructure engineering consulting "
+        "firm. Decide whether the opportunity is a POTENTIAL CONTRACT for them.\n\n"
+        "The branch's disciplines are all HORIZONTAL / INFRASTRUCTURE "
+        "engineering (NOT vertical buildings):\n"
+        "  • TRAFFIC / transportation — signals, ITS, signing & markings, MOT, "
+        "complete streets, transportation planning & studies.\n"
+        "  • CIVIL — roadway, highway & site civil, drainage & stormwater, "
+        "WATER / SEWER & UTILITY infrastructure (mains, sewers, pump stations, "
+        "conveyance), grading, surveying.\n"
+        "  • STRUCTURAL — bridges, culverts, retaining walls, sign/signal "
+        "structures, and structural inspection / NDT / condition surveys of "
+        "those structures.\n"
+        "  • ELECTRICAL — power, roadway/area lighting, substations, "
+        "distribution, solar / PV, SCADA, signal power (infrastructure "
+        "electrical, NOT building interiors).\n"
+        "  • ENVIRONMENTAL / GEOTECHNICAL engineering.\n"
+        "  • LANDSCAPE ARCHITECTURE — streetscape and site landscape design.\n\n"
         "The test is deliberately BROAD: mark it a potential contract if there "
-        "is ANY traffic or transportation scope the firm could perform — this "
+        "is ANY scope in ANY of those disciplines the firm could perform — this "
         "INCLUDES not just design/plans but also construction inspection (CEI), "
         "construction support, construction management, resident engineering, "
-        "studies, and inspection/inventory of transportation assets. The firm "
-        "does these phases too, so do NOT reject something merely because it is "
-        "'inspection' or 'construction support' rather than pure design.\n\n"
+        "studies, surveys, and inspection / condition assessment of "
+        "infrastructure assets. Do NOT reject something merely because it is "
+        "'inspection' or 'construction support' rather than pure design, NOR "
+        "because it is civil / structural / electrical / environmental / "
+        "geotechnical / landscape rather than traffic.\n\n"
+        "VERTICAL = OUT. The branch does NOT pursue building / vertical work: "
+        "architecture, building envelope (exterior walls, roofing, "
+        "waterproofing, facade), building HVAC / MECHANICAL / plumbing / MEP, "
+        "interior fit-out or renovation, elevators / escalators, tenant "
+        "alterations, asbestos / lead abatement, and MARINE / PORT / waterfront "
+        "work (piers, bulkheads, dredging). The SAME engineering discipline can "
+        "be in or out depending on this: electrical / structural / civil / "
+        "geotechnical work for a BUILDING is vertical → NOT_RELEVANT, but that "
+        "discipline for INFRASTRUCTURE (a substation, a bridge, a roadway, a "
+        "sewer main, a retaining wall) IS relevant. MECHANICAL design and "
+        "MARINE/PORT work are out entirely.\n\n"
         "IMPORTANT clarifications (these were being misjudged):\n"
         "- ADA work in a ROADWAY/TRANSIT context (curb ramps, pedestrian "
         "ramps, detectable warnings, sidewalk/pedestrian accessibility) IS "
@@ -314,10 +380,13 @@ def _traffic_prompt(context: str) -> str:
         "drainage, culverts, catch basins, roadway stormwater, ditches, a "
         "drainage term agreement under a DOT/highway work class) IS civil/"
         "transportation engineering → RELEVANT. Do NOT confuse highway "
-        "drainage with municipal water/sewer UTILITY treatment — highway "
-        "drainage manages roadway runoff and is core roadway design. If the "
-        "issuing agency is a DOT or the work class is Highway, drainage work "
-        "is RELEVANT.\n"
+        "drainage with municipal water/sewer UTILITY work — but BOTH are now "
+        "in scope: highway drainage manages roadway runoff (core roadway "
+        "design) AND municipal water / sewer / stormwater INFRASTRUCTURE "
+        "(mains, sewers, pump stations, conveyance, collection systems) is "
+        "CIVIL engineering the branch performs → RELEVANT. If the issuing "
+        "agency is a DOT or the work class is Highway, drainage work is "
+        "RELEVANT.\n"
         "- GREEN INFRASTRUCTURE / green stormwater infrastructure (GSI) in the "
         "STREET right-of-way — bioswales, rain gardens, greenstreets, stormwater "
         "greenstreets, 'street ends', curbside/sidewalk infiltration, permeable/"
@@ -344,16 +413,29 @@ def _traffic_prompt(context: str) -> str:
         "construction inspection or engineering (incl. CI/CEI term agreements "
         "for rail projects), transportation planning, construction "
         "inspection/support for transportation projects, survey or term "
-        "agreements tied to transportation work.\n\n"
-        "NOT RELEVANT examples (no traffic/transportation scope): building "
-        "renovations and envelopes, interior/elevator/restroom ADA, HVAC/"
-        "roofing/painting/waterproofing, municipal drinking-water or sanitary-"
-        "sewer TREATMENT plants, PFAS/water-treatment, marine/"
-        "port/waterfront, electrical/mechanical/geotechnical/structural design "
-        "for buildings, asbestos/lead abatement, radio/IT/software, real "
-        "estate, appraisals, concessions, janitorial or security services, "
-        "ornamental landscaping or purely-parkland green space with no street/"
-        "roadway/right-of-way component.\n\n"
+        "agreements tied to transportation work. ALSO RELEVANT across the "
+        "other disciplines: ELECTRICAL design/engineering for substations, "
+        "power distribution, roadway/area lighting, solar/PV, SCADA; "
+        "STRUCTURAL design, inspection, NDT or condition surveys of bridges, "
+        "culverts, retaining walls, sign/signal structures; CIVIL water/sewer/"
+        "stormwater infrastructure, utility relocation, site civil; "
+        "ENVIRONMENTAL and GEOTECHNICAL engineering; LANDSCAPE ARCHITECTURE "
+        "for streetscapes and site design. Generic 'professional engineering "
+        "services', 'design services', 'A/E services', or on-call/term "
+        "agreements that could fall in any of these disciplines → RELEVANT "
+        "unless the scope is clearly building/vertical or marine.\n\n"
+        "NOT RELEVANT examples (VERTICAL / buildings or out-of-scope): "
+        "building renovations and envelopes, architecture/architectural "
+        "design, interior/elevator/restroom ADA, HVAC / MECHANICAL design / "
+        "plumbing / building MEP, roofing/painting/waterproofing/facade, "
+        "MARINE / PORT / waterfront (piers, bulkheads, dredging), "
+        "electrical/geotechnical/structural/civil design that is clearly for "
+        "a BUILDING, asbestos/lead abatement, radio/IT/software, real estate, "
+        "appraisals, concessions, janitorial or security services, ornamental "
+        "landscaping or purely-parkland green space with no street/roadway/"
+        "right-of-way component. (Water/sewer/stormwater INFRASTRUCTURE and "
+        "substations/power are now RELEVANT civil/electrical work — do NOT "
+        "put them here.)\n\n"
         "When in doubt, lean RELEVANT — it is better to surface a maybe than "
         "hide a real one.\n\n"
         "SEPARATELY, detect a SUBCONTRACTOR / FIELD-WORK pattern. Some ads are "
@@ -498,7 +580,7 @@ def classify_results(results: list[dict]) -> list[dict]:
         return results
 
     n_notrel = n_rel = n_rescued = n_sub = n_strong = n_far = n_capped = 0
-    n_constr = 0
+    n_constr = n_vert = 0
     for idx, (verdict, reason, had_detail, is_sub, is_far) in verdicts.items():
         item = results[idx]
         title = item.get("title", "")
@@ -518,10 +600,22 @@ def classify_results(results: list[dict]) -> list[dict]:
         # is a potential lead even when its title only names the project ("Rehab
         # of X Bridge") — so it must NOT be greyed as construction. This closes
         # the title-only gap for BidNet / RFP-portal sources.
+        forced_out = False
+
+        # VERTICAL / MARINE → NOT DESIGN WORK. Runs first and fires even when the
+        # title says "design"/"engineering" — "Architectural Design Services" is
+        # still vertical. An infrastructure-discipline term in the title vetoes
+        # it (see _is_vertical). Authoritative: greys even a detail-read
+        # "relevant", and is NOT rescued for title-only items.
+        if _PROMPT_BUILDER is _traffic_prompt and _is_vertical(title):
+            verdict = "not_relevant"
+            reason = "vertical/building or marine work; branch does infrastructure only"
+            forced_out = True
+            n_vert += 1
+
         is_rfp = item.get("sol_type") == "RFP"
-        forced_constr = False
-        if (_PROMPT_BUILDER is _traffic_prompt and not _has_eng_hint(title)
-                and not is_rfp):
+        if (not forced_out and _PROMPT_BUILDER is _traffic_prompt
+                and not _has_eng_hint(title) and not is_rfp):
             cat_constr = _is_construction_category(item)
             gi_install = bool(_GI_INSTALL_RE.search(title))
             title_constr = bool(_CONSTRUCTION_TITLE_RE.search(title))
@@ -535,7 +629,7 @@ def classify_results(results: list[dict]) -> list[dict]:
                        else "title")
                 verdict = "not_relevant"
                 reason = f"construction/build work ({why}); not design/engineering"
-                forced_constr = True
+                forced_out = True
                 n_constr += 1
 
         # SAFEGUARD: never filter out an item the AI could only see the TITLE of.
@@ -544,7 +638,7 @@ def classify_results(results: list[dict]) -> list[dict]:
         # avoid. Downgrade title-only "not_relevant" to "unknown" so it stays in
         # the main view rather than the filtered block. (A construction item
         # forced above is intentionally NOT rescued — that's the whole point.)
-        if verdict == "not_relevant" and not had_detail and not forced_constr:
+        if verdict == "not_relevant" and not had_detail and not forced_out:
             verdict = "unknown"
             n_rescued += 1
 
@@ -632,6 +726,7 @@ def classify_results(results: list[dict]) -> list[dict]:
           + (f" ({n_strong} upgraded by strong-title rule)" if n_strong else "")
           + (f" ({n_capped} capped to unknown - no eng-services hint)" if n_capped else "")
           + (f" ({n_constr} to not-design: construction)" if n_constr else "")
+          + (f" ({n_vert} to not-design: vertical/marine)" if n_vert else "")
           + (f" [{n_sub} flagged sub/field-work]" if n_sub else "")
           + (f" [{n_far} flagged far-from-region]" if n_far else "")
           + ".")

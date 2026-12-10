@@ -185,35 +185,37 @@ def _is_construction_category(item: dict) -> bool:
 
 # VERTICAL / out-of-scope work. The Melville branch does HORIZONTAL
 # infrastructure (traffic, civil, structural, electrical, environmental/geotech,
-# landscape arch) — "nothing vertical". A title that clearly names building /
-# vertical work (architecture, building envelope, roofing, HVAC/mechanical,
-# interiors, abatement, elevators) or MARINE/PORT work is not the branch's work
-# → route to "Not Design Work". Treated as authoritative (greys even a
-# detail-read "relevant"), BUT an infrastructure-discipline term in the same
-# title (electrical, structural, bridge, roadway, substation, landscape, …)
-# vetoes it — so "Electrical Distribution Room" or "Landscape Architectural
-# Design" stay in. Deliberately conservative: only unmistakable building/marine
-# words, so an infrastructure job is never greyed by accident. Mechanical and
-# marine are out per the branch's scope; the AI prompt also marks them out, this
-# just makes the clear title-only cases grey instead of lingering yellow.
+# landscape arch) plus MARINE/PORT structural work (per BD, Dec 2026) —
+# "nothing vertical". A title that clearly names building / vertical work
+# (architecture, building envelope, roofing, HVAC/mechanical, interiors,
+# abatement, elevators) is not the branch's work → route to "Not Design Work".
+# Treated as authoritative (greys even a detail-read "relevant"), BUT an
+# infrastructure-discipline term in the same title (electrical, structural,
+# bridge, roadway, substation, landscape, marine, …) vetoes it — so "Electrical
+# Distribution Room" or "Landscape Architectural Design" stay in. Deliberately
+# conservative: only unmistakable building words, so an infrastructure or marine
+# job is never greyed by accident. Mechanical (building HVAC) is out per scope;
+# marine/port is now IN. The AI prompt also reflects this; this gate just makes
+# the clear building title-only cases grey instead of lingering yellow.
 _VERTICAL_RE = re.compile(
     r"\b(building envelope|exterior wall|"
     r"curtain wall|facade|roofing|re-?roof(?:ing)?|roof replacement|"
     r"waterproofing|hvac|mechanical design|interior fit[- ]?out|"
     r"interior renovation|tenant alteration|tenant fit|elevator|escalator|"
-    r"asbestos|lead paint|lead abatement|abatement|"
-    r"marine|waterfront|bulkhead|dredging)\b", re.I)
+    r"asbestos|lead paint|lead abatement|abatement)\b", re.I)
 # Infrastructure-discipline terms that VETO the vertical call (keep the item).
+# Includes marine/port/maritime terms so marine structural work stays in scope.
 _VERTICAL_OVERRIDE_RE = re.compile(
     r"\b(landscape|electrical|structural|civil|traffic|transportation|roadway|"
     r"highway|bridge|drainage|stormwater|storm drain|sewer|water main|"
     r"watermain|utility|substation|lighting|geotechnical|environmental|survey|"
     r"culvert|retaining|rail|transit|pavement|sidewalk|curb|signal|pedestrian|"
-    r"bicycle|solar|photovoltaic|distribution)\b", re.I)
+    r"bicycle|solar|photovoltaic|distribution|"
+    r"marine|maritime|waterfront|pier|wharf|bulkhead|dredging|dock|pile)\b", re.I)
 
 
 def _is_vertical(title: str) -> bool:
-    """True when the title is unmistakably building/vertical or marine work AND
+    """True when the title is unmistakably building/vertical work AND
     carries no infrastructure-discipline term that would keep it in scope."""
     t = title or ""
     if not _VERTICAL_RE.search(t):
@@ -329,18 +331,22 @@ def _traffic_prompt(context: str) -> str:
         "infrastructure assets. Do NOT reject something merely because it is "
         "'inspection' or 'construction support' rather than pure design, NOR "
         "because it is civil / structural / electrical / environmental / "
-        "geotechnical / landscape rather than traffic.\n\n"
+        "geotechnical / landscape / marine rather than traffic.\n\n"
+        "ALSO IN SCOPE: MARINE / PORT / WATERFRONT structural work — piers, "
+        "wharfs, docks, bulkheads, piles, waterfront structures, dredging, and "
+        "maritime inspection / design / construction administration / resident "
+        "engineering. Treat this as structural engineering the branch performs "
+        "(RELEVANT), the same as a bridge.\n\n"
         "VERTICAL = OUT. The branch does NOT pursue building / vertical work: "
         "architecture, building envelope (exterior walls, roofing, "
         "waterproofing, facade), building HVAC / MECHANICAL / plumbing / MEP, "
         "interior fit-out or renovation, elevators / escalators, tenant "
-        "alterations, asbestos / lead abatement, and MARINE / PORT / waterfront "
-        "work (piers, bulkheads, dredging). The SAME engineering discipline can "
-        "be in or out depending on this: electrical / structural / civil / "
-        "geotechnical work for a BUILDING is vertical → NOT_RELEVANT, but that "
-        "discipline for INFRASTRUCTURE (a substation, a bridge, a roadway, a "
-        "sewer main, a retaining wall) IS relevant. MECHANICAL design and "
-        "MARINE/PORT work are out entirely.\n\n"
+        "alterations, and asbestos / lead abatement. The SAME engineering "
+        "discipline can be in or out depending on this: electrical / structural "
+        "/ civil / geotechnical work for a BUILDING is vertical → NOT_RELEVANT, "
+        "but that discipline for INFRASTRUCTURE (a substation, a bridge, a "
+        "roadway, a sewer main, a retaining wall, a pier) IS relevant. Only "
+        "MECHANICAL (building HVAC/plumbing) design is out as a discipline.\n\n"
         "IMPORTANT clarifications (these were being misjudged):\n"
         "- ADA work in a ROADWAY/TRANSIT context (curb ramps, pedestrian "
         "ramps, detectable warnings, sidewalk/pedestrian accessibility) IS "
@@ -428,15 +434,16 @@ def _traffic_prompt(context: str) -> str:
         "culverts, retaining walls, sign/signal structures; CIVIL water/sewer/"
         "stormwater infrastructure, utility relocation, site civil; "
         "ENVIRONMENTAL and GEOTECHNICAL engineering; LANDSCAPE ARCHITECTURE "
-        "for streetscapes and site design. Generic 'professional engineering "
+        "for streetscapes and site design; MARINE / PORT / WATERFRONT structural "
+        "work (piers, wharfs, docks, bulkheads, piles, dredging, maritime "
+        "inspection/design/CA/REI). Generic 'professional engineering "
         "services', 'design services', 'A/E services', or on-call/term "
         "agreements that could fall in any of these disciplines → RELEVANT "
-        "unless the scope is clearly building/vertical or marine.\n\n"
+        "unless the scope is clearly building/vertical.\n\n"
         "NOT RELEVANT examples (VERTICAL / buildings or out-of-scope): "
         "building renovations and envelopes, architecture/architectural "
         "design, interior/elevator/restroom ADA, HVAC / MECHANICAL design / "
         "plumbing / building MEP, roofing/painting/waterproofing/facade, "
-        "MARINE / PORT / waterfront (piers, bulkheads, dredging), "
         "electrical/geotechnical/structural/civil design that is clearly for "
         "a BUILDING, asbestos/lead abatement, radio/IT/software, real estate, "
         "appraisals, concessions, janitorial or security services, ornamental "
@@ -610,14 +617,14 @@ def classify_results(results: list[dict]) -> list[dict]:
         # the title-only gap for BidNet / RFP-portal sources.
         forced_out = False
 
-        # VERTICAL / MARINE → NOT DESIGN WORK. Runs first and fires even when the
+        # VERTICAL / BUILDING → NOT DESIGN WORK. Runs first and fires even when the
         # title says "design"/"engineering" — "Architectural Design Services" is
         # still vertical. An infrastructure-discipline term in the title vetoes
         # it (see _is_vertical). Authoritative: greys even a detail-read
         # "relevant", and is NOT rescued for title-only items.
         if _PROMPT_BUILDER is _traffic_prompt and _is_vertical(title):
             verdict = "not_relevant"
-            reason = "vertical/building or marine work; not in branch's scope"
+            reason = "vertical/building work; not in branch's scope"
             forced_out = True
             n_vert += 1
 
@@ -734,7 +741,7 @@ def classify_results(results: list[dict]) -> list[dict]:
           + (f" ({n_strong} upgraded by strong-title rule)" if n_strong else "")
           + (f" ({n_capped} capped to unknown - no eng-services hint)" if n_capped else "")
           + (f" ({n_constr} to not-design: construction)" if n_constr else "")
-          + (f" ({n_vert} to not-design: vertical/marine)" if n_vert else "")
+          + (f" ({n_vert} to not-design: vertical/building)" if n_vert else "")
           + (f" [{n_sub} flagged sub/field-work]" if n_sub else "")
           + (f" [{n_far} flagged far-from-region]" if n_far else "")
           + ".")

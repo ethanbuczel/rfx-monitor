@@ -28,8 +28,8 @@ SOURCE = "Future RFPs"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RFxMonitor/1.0"}
 
 NYSDOT_PRELIM_URL = "https://bc.dot.ny.gov/Engineering/PreliminaryAds"
-NYSDOT_DESIGNBUILD_URL = ("https://www.dot.ny.gov/main/business-center/"
-                          "potential-design-build-projects")
+NYSDOT_DESIGNBUILD_URL = ("https://dot.ny.gov/divisions/engineering/"
+                          "project-management/resources")
 NYCDOT_FUTURE_URL = "https://a841-dotwebpcard01.nyc.gov/RFP/Home/Future"
 NYCDOT_CURRENT_URL = "https://a841-dotwebpcard01.nyc.gov/RFP/Home/Current"
 
@@ -94,7 +94,9 @@ def fetch_nysdot_designbuild() -> list[dict]:
     # name. The page's own title, headings, and nav links ("NYSDOT Design Build
     # Projects", "Potential Design-Build Projects", "Bridge Manuals") do NOT
     # carry a PIN — that's how we tell a project from page chrome.
-    PIN_RE = re.compile(r"\b(?:PIN\s*)?[A-Z]\d{3}\.?\d{2,3}\b")
+    # NYSDOT PINs come letter-prefixed (X727.07) OR all-numeric (5512.34,
+    # 8216.87). Match both so numeric-PIN projects aren't missed.
+    PIN_RE = re.compile(r"\b(?:PIN\s*)?(?:[A-Z]\d{3}\.?\d{2,3}|\d{4}\.\d{2,3})\b")
 
     # Page-chrome titles/headings to reject outright (these were showing up as
     # fake "projects" because they contain the words design/build/bridge).
@@ -117,11 +119,14 @@ def fetch_nysdot_designbuild() -> list[dict]:
             r"/potential-design-build-projects/.+", href, re.I)
         if is_project_link or PIN_RE.search(txt):
             if not href.startswith("http"):
-                href = "https://www.dot.ny.gov" + (
+                href = "https://dot.ny.gov" + (
                     href if href.startswith("/") else "/" + href)
             candidates.append((txt, href))
-    # (b) table/list rows that name a project WITH a PIN.
-    for h in soup.find_all(["td", "li", "tr", "p"]):
+    # (b) table/list rows OR headings that name a project WITH a PIN. On the
+    #     new Drupal page (divisions/engineering/project-management/resources)
+    #     the potential projects render as headings (h4/h5), e.g.
+    #     "PIN X727.07 - Cross Bronx Expressway (CBE)", so scan headings too.
+    for h in soup.find_all(["td", "li", "tr", "p", "h3", "h4", "h5", "h6"]):
         txt = re.sub(r"\s+", " ", h.get_text(" ", strip=True)).strip()
         if 12 <= len(txt) <= 200 and PIN_RE.search(txt) \
                 and not CHROME_RE.search(txt):
@@ -156,9 +161,13 @@ def fetch_nysdot_designbuild() -> list[dict]:
         if key in seen:
             continue
         seen.add(key)
-        if matches(txt):
-            out.append(result(SOURCE, "NYSDOT (Design-Build)", txt[:150], href,
-                              due="Potential — not yet advertised"))
+        # Don't keyword-gate here: every NYSDOT design-build project is major
+        # transportation infrastructure (a high-value BD lead), and proper-noun
+        # names like "Cross Bronx Expressway" won't always contain a keyword.
+        # Candidates already passed the PIN + anti-chrome filters, so they're
+        # real projects — surface them all.
+        out.append(result(SOURCE, "NYSDOT (Design-Build)", txt[:150], href,
+                          due="Potential — not yet advertised"))
 
     print(f"[Future/DB] {len(out)} potential design-build")
     return out

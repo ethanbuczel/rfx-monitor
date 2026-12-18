@@ -36,6 +36,7 @@ Usage:
 
 import asyncio
 import re
+import time
 import requests
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright, TimeoutError as PWTimeout
@@ -91,14 +92,23 @@ WESTCHESTER_BIDNET = [
 # ─── New Jersey Purchasing Group (BidNet) ────────────────────────────────────
 SOURCE_NEWJERSEY = "New Jersey (BidNet)"   # digest section for NJ BidNet bids
 
-# NJ agencies on BidNet (bidnetdirect.com/new-jersey/<slug>). Same platform and
-# HTML as the NY Empire State group, so scrape_bidnet_agency handles them with
-# region="new-jersey". Add BD-relevant NJ agencies here, one line each; a wrong
-# slug just yields 0 + an error — it can't break the others. GPI does multi-
-# state work and PANYNJ puts them in the NJ market, so this is where NJ grows.
+# FALLBACK seed list for the NJ Purchasing Group. scrape_newjersey_all() now
+# walks the WHOLE group by enumerating the public participating-buyers directory
+# (~50 agencies), so this list is only used if that directory fetch fails — it
+# guarantees NJ never silently drops to zero. (name, bidnet slug.)
 NEWJERSEY_BIDNET = [
     ("Newark Housing Authority",  "newarkhousingauthority"),   # RFQ-Civil Engineer open Dec 2026
 ]
+
+# Slugs that appear in /{region}/<slug> links on BidNet but are NOT agencies
+# (site nav, auth, marketing). Excluded when enumerating the buyer directory.
+_BIDNET_NON_AGENCY = {
+    "participating-buyers", "solicitations", "login", "logout", "register",
+    "registration", "about", "about-us", "contact", "contact-us", "help",
+    "support", "search", "buyer-demo", "vendors", "buyers", "resources",
+    "home", "terms", "privacy", "sitemap", "faq", "news", "press-releases",
+    "advertising", "pricing", "new-jersey", "new-york",
+}
 
 
 # Extra keywords that count ONLY for the small Westchester/village sources. At
@@ -432,13 +442,62 @@ def scrape_westchester_all() -> list[dict]:
     return out
 
 
+def _dedupe_name(s: str) -> str:
+    """Clean a BidNet buyer-directory link label. The link text is the logo alt
+    plus the visible name, so it arrives like 'Organization logo of Borough of
+    Alpha Borough of Alpha' — strip the prefix and collapse the doubling."""
+    s = re.sub(r"^\s*Organization logo of\s*", "", s, flags=re.I).strip()
+    words = s.split()
+    n = len(words)
+    if n >= 2 and n % 2 == 0 and words[:n // 2] == words[n // 2:]:
+        words = words[:n // 2]
+    return " ".join(words)
+
+
+def _bidnet_group_agencies(region: str) -> list[tuple]:
+    """Enumerate (name, slug) for EVERY agency in a BidNet state purchasing group
+    from the PUBLIC participating-buyers directory — no login. This is how the NJ
+    group is walked in full instead of a hand-picked list."""
+    url = f"https://www.bidnetdirect.com/{region}/participating-buyers"
+    out, seen = [], set()
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=30)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            m = re.search(rf"/{re.escape(region)}/([a-z0-9][a-z0-9\-]+)",
+                          a["href"], re.I)
+            if not m:
+                continue
+            slug = m.group(1).lower().rstrip("/")
+            if slug in _BIDNET_NON_AGENCY or slug in seen:
+                continue
+            seen.add(slug)
+            name = _dedupe_name(re.sub(r"\s+", " ", a.get_text(" ", strip=True)))
+            out.append((name or slug, slug))
+    except Exception as e:
+        print(f"[{region} BidNet] directory error: {e}")
+    return out
+
+
 def scrape_newjersey_all() -> list[dict]:
-    """New Jersey Purchasing Group agencies on BidNet. Same scraper as the NY
-    BidNet agencies, just region="new-jersey"."""
+    """New Jersey Purchasing Group — walk the WHOLE group. Enumerate every agency
+    from the public participating-buyers directory (no login) and scrape each
+    one's landing page. Falls back to the NEWJERSEY_BIDNET seed list if the
+    directory can't be read, so a bad directory fetch can't zero out NJ."""
+    import os as _os
+    agencies = _bidnet_group_agencies("new-jersey")
+    if not agencies:
+        agencies = list(NEWJERSEY_BIDNET)
+        print("[NJ BidNet] directory unavailable — using seed list")
+    if _os.environ.get("DIAG"):
+        print(f"[NJ BidNet DIAG] {len(agencies)} agencies enumerated")
     out = []
-    for name, slug in NEWJERSEY_BIDNET:
+    for name, slug in agencies:
         out += scrape_bidnet_agency(name, slug, SOURCE_NEWJERSEY,
                                     region="new-jersey")
+        time.sleep(0.4)   # polite pacing across ~50 sequential agency fetches
+    print(f"[NJ BidNet] {len(agencies)} agencies walked, {len(out)} matched")
     return out
 
 

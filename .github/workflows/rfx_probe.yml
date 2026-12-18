@@ -1,15 +1,14 @@
 name: RFx Probe
 
 # One-off diagnostic. Run it by hand from the Actions tab (Run workflow),
-# then download the log and send it over. It writes nothing and commits
-# nothing — it just prints what NYSDOT's new site and BidNet return.
+# then download the log and send it over. Writes nothing, commits nothing.
 
 on:
-  workflow_dispatch:   # manual "Run workflow" button only
+  workflow_dispatch:
 
 jobs:
   probe:
-    runs-on: self-hosted   # your PC, same as the digest
+    runs-on: self-hosted
     timeout-minutes: 15
     steps:
       - name: Check out repo
@@ -21,4 +20,9 @@ jobs:
           py -m playwright install chromium
 
       - name: Run probe
+        env:
+          # Add these two as GitHub repository secrets first (Settings ->
+          # Secrets and variables -> Actions). Use a FRESHLY ROTATED password.
+          BIDNET_EMAIL: ${{ secrets.BIDNET_EMAIL }}
+          BIDNET_PASSWORD: ${{ secrets.BIDNET_PASSWORD }}
         run: py rfx_probe.py

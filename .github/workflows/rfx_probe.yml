@@ -1,7 +1,7 @@
 name: RFx Probe
 
-# One-off diagnostic. Run it by hand from the Actions tab (Run workflow),
-# then download the log and send it over. Writes nothing, commits nothing.
+# One-off diagnostic. Run by hand from the Actions tab, download the log, send it.
+# Read-only: it reads BidNet emails from your Gmail to map their structure.
 
 on:
   workflow_dispatch:
@@ -15,14 +15,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: |
-          py -m pip install -r requirements.txt
-          py -m playwright install chromium
+        run: py -m pip install -r requirements.txt
 
       - name: Run probe
         env:
-          # Add these two as GitHub repository secrets first (Settings ->
-          # Secrets and variables -> Actions). Use a FRESHLY ROTATED password.
-          BIDNET_EMAIL: ${{ secrets.BIDNET_EMAIL }}
-          BIDNET_PASSWORD: ${{ secrets.BIDNET_PASSWORD }}
+          # Same Gmail secrets the digest already uses to send mail.
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
         run: py rfx_probe.py

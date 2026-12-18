@@ -28,7 +28,7 @@ from email.mime.multipart import MIMEMultipart
 
 import requests
 
-from rfx_common import matches, result, NAICS_CODES
+from rfx_common import matches, result, NAICS_CODES, parse_bc_dot_ads
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────────
 # Best practice: set these as environment variables. If you'd rather just paste
@@ -77,7 +77,7 @@ NJDOT_ADVERTISED_ONLY = True
 
 # NYSDOT engineering consultant advertisements (server-rendered; all rows are
 # transportation work, so no keyword filter). Set None to disable.
-NYSDOT_URL = "https://www.dot.ny.gov/portal/page/portal/doing-business/opportunities/eng-detailad"
+NYSDOT_URL = "https://bc.dot.ny.gov/Engineering/DetailedAds"
 
 # NYS Contract Reporter — this is your pre-filtered search URL (category 5 +
 # your counties + Status=Open). Results are listed as-is, no extra keyword
@@ -142,7 +142,7 @@ def _pop_state(o: dict) -> str:
 
 def fetch_samgov() -> list[dict]:
     if not SAM_API_KEY:
-        print("[SAM.gov] No API key set - skipping.")
+        print("[SAM.gov] No API key set — skipping.")
         return []
 
     base = "https://api.sam.gov/prod/opportunities/v2/search"
@@ -291,7 +291,7 @@ def fetch_njdot() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[NJDOT] beautifulsoup4 not installed - skipping.")
+        print("[NJDOT] beautifulsoup4 not installed — skipping.")
         return []
     try:
         r = requests.get(NJDOT_URL, headers=HEADERS, timeout=40)
@@ -337,57 +337,31 @@ def fetch_njdot() -> list[dict]:
 
 # ─── NYSDOT (engineering consultant advertisements) ───────────────────────────
 def fetch_nysdot() -> list[dict]:
+    """NYSDOT engineering Detailed Ads (current consultant RFQs).
+
+    NYSDOT moved these (Dec 2026) from the old eng-detailad HTML page to a JS
+    app at bc.dot.ny.gov. The ad list is served as a plain HTML table fragment
+    at /Engineering/DetailedAds, fetchable with requests — the parsing lives in
+    rfx_common.parse_bc_dot_ads (shared with the Preliminary-Ads future feed)."""
     if not NYSDOT_URL:
         return []
+    # The fragment endpoint is an AJAX view — send the XHR/Referer headers the
+    # app sends, so it serves the table rather than the SPA shell.
+    headers = dict(HEADERS)
+    headers["X-Requested-With"] = "XMLHttpRequest"
+    headers["Referer"] = "https://bc.dot.ny.gov/?category=engineering&tab=Detailed+Ads"
     try:
-        from bs4 import BeautifulSoup
-    except ImportError:
-        print("[NYSDOT] beautifulsoup4 not installed - skipping.")
-        return []
-    try:
-        r = requests.get(NYSDOT_URL, headers=HEADERS, timeout=40)
+        r = requests.get(NYSDOT_URL, headers=headers, timeout=40)
         r.raise_for_status()
     except Exception as e:
         print(f"[NYSDOT] error: {e}")
         return []
 
-    soup = BeautifulSoup(r.text, "html.parser")
-    today = dt.date.today()
-    text = soup.get_text(" ", strip=True)
-    out, seen = [], set()
+    out = parse_bc_dot_ads(r.text, "NYSDOT", "NYSDOT", is_preliminary=False)
 
-    # The page is one run-on text blob, not a clean table. Each ad looks like:
-    #   "... PIN# 8813.71 Construction Inspection, Bridge Rehab: Route 22 ...
-    #    The Expression of Interest due date is June 29, 2026, by 12 noon."
-    # Parse each ad off that PIN -> description -> due-date shape.
-    ad_re = re.compile(
-        r"PIN#\s*([A-Za-z0-9.\-]+)\s+(.+?)\.?\s*"
-        r"(?:The\s+)?Expression of Interest due date is\s+"
-        r"([A-Z][a-z]+\s+\d{1,2},?\s*\d{4})",
-        re.I)
-    for m in ad_re.finditer(text):
-        pin, desc, due_str = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
-        # Parse the due date; drop ads whose window has already closed.
-        due_date = None
-        for fmt in ("%B %d, %Y", "%B %d %Y"):
-            try:
-                due_date = dt.datetime.strptime(due_str.replace(",", ""), fmt.replace(",", "")).date()
-                break
-            except ValueError:
-                continue
-        if due_date and due_date < today:
-            continue
-        # Trim overly long descriptions for a readable title.
-        desc = re.sub(r"\s+", " ", desc)
-        if len(desc) > 140:
-            desc = desc[:137] + "..."
-        title = f"{desc} (PIN {pin})"
-        if pin in seen:
-            continue
-        seen.add(pin)
-        out.append(result("NYSDOT", "NYSDOT", title, NYSDOT_URL,
-                          due=due_str))
-
+    if os.environ.get("DIAG"):
+        for r2 in out:
+            print(f"[NYSDOT DIAG]   {r2['extra']} | due {r2['due']} | {r2['title'][:70]}")
     print(f"[NYSDOT] {len(out)} ads")
     return out
 
@@ -399,7 +373,7 @@ def fetch_nyscr() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[NYSCR] beautifulsoup4 not installed - skipping.")
+        print("[NYSCR] beautifulsoup4 not installed — skipping.")
         return []
     try:
         r = requests.get(NYSCR_URL, headers=HEADERS, timeout=40)
@@ -471,7 +445,7 @@ def fetch_nassau() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[Nassau] beautifulsoup4 not installed - skipping.")
+        print("[Nassau] beautifulsoup4 not installed — skipping.")
         return []
     try:
         r = requests.get(NASSAU_URL, headers=HEADERS, timeout=40)
@@ -529,7 +503,7 @@ def fetch_mta() -> list[dict]:
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[MTA] beautifulsoup4 not installed - skipping.")
+        print("[MTA] beautifulsoup4 not installed — skipping.")
         return []
 
     soup = BeautifulSoup(r.text, "html.parser")
@@ -747,7 +721,7 @@ def build_html(results: list[dict]) -> str:
 
 def send_email(html: str, count: int) -> None:
     if not (GMAIL_ADDRESS and GMAIL_APP_PASSWORD and RECIPIENT):
-        print("[email] Gmail creds/recipient missing - printing instead:\n")
+        print("[email] Gmail creds/recipient missing — printing instead:\n")
         print(html)
         return
     msg = MIMEMultipart("alternative")
@@ -784,7 +758,7 @@ def save_seen(keys: set) -> None:
     # still READ normally (so the test email's "new" tags look realistic); only
     # the write-back is skipped.
     if os.environ.get("SKIP_SEEN_WRITE"):
-        print("[seen] SKIP_SEEN_WRITE set - not writing seen file (test run).")
+        print("[seen] SKIP_SEEN_WRITE set — not writing seen file (test run).")
         return
     try:
         with open(SEEN_FILE, "w", encoding="utf-8") as f:

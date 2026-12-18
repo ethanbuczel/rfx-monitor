@@ -178,3 +178,100 @@ def result(source, agency, title, url, date=None, extra=None, due=None) -> dict:
         "due": due or "Unknown",   # closing/response date, or "Unknown"
         "extra": extra or "",  # solicitation #, reference, etc.
     }
+
+
+def parse_bc_dot_ads(html: str, source: str, agency: str,
+                     is_preliminary: bool = False) -> list[dict]:
+    """Parse NYSDOT's bc.dot.ny.gov ad table (shared by the Detailed-Ads
+    scraper in rfx_alert and the Preliminary-Ads scraper in rfx_future).
+
+    NYSDOT moved consultant ads (Dec 2026) from the old HTML page to a JS app
+    at bc.dot.ny.gov whose ad list is served as an HTML fragment at:
+        https://bc.dot.ny.gov/Engineering/DetailedAds     (current RFQs)
+        https://bc.dot.ny.gov/Engineering/PreliminaryAds  (upcoming/heads-up)
+    Both fragments are a plain table — columns: Date | D# | PIN | Description |
+    Files — fetchable with plain requests (no browser needed).
+
+    Rules:
+      - Skip ads flagged terminated / to-be-readvertised / withdrawn.
+      - Detailed ads embed the deadline in the Description ("The Expression of
+        Interest due date is <Month DD, YYYY>"); we surface it but do NOT drop on
+        it — NYSDOT sometimes mis-types the year (e.g. a Dec-2026 ad showing an
+        EOI date of 'January 8, 2026'), and the page only lists current ads
+        anyway. A generous 365-day cutoff on the POSTED date (col 0) drops only
+        truly stale rows.
+      - Title = the project scope (Description up to the EOI sentence) + PIN.
+    """
+    import datetime as _dt
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return []
+
+    out, seen = [], set()
+    today = _dt.date.today()
+    soup = BeautifulSoup(html, "html.parser")
+
+    for table in soup.find_all("table"):
+        for tr in table.find_all("tr"):
+            tds = tr.find_all("td")
+            if len(tds) < 4:
+                continue  # header row or malformed
+
+            date_txt = tds[0].get_text(" ", strip=True)
+            dnum = tds[1].get_text(" ", strip=True)
+            pin = tds[2].get_text(" ", strip=True)
+            desc = re.sub(r"\s+", " ", tds[3].get_text(" ", strip=True)).strip()
+            if not desc:
+                continue
+
+            # Skip dead ads. NYSDOT phrases these a few ways: "has been
+            # terminated", "is being terminated ... will be posted at a later
+            # date", "will be readvertised", "withdrawn".
+            if re.search(r"\bterminated\b|re-?advertis|readvertis|withdrawn|"
+                         r"posted at a later date", desc, re.I):
+                continue
+
+            # Posted-date sanity cutoff (col 0 is MM/DD/YYYY).
+            posted = None
+            for fmt in ("%m/%d/%Y", "%m/%d/%y"):
+                try:
+                    posted = _dt.datetime.strptime(date_txt, fmt).date()
+                    break
+                except ValueError:
+                    continue
+            if posted and (today - posted).days > 365:
+                continue
+
+            # Deadline (Detailed ads only) — surfaced, not used to drop.
+            due = "Unknown"
+            dm = re.search(r"Expression of Interest due date is\s+"
+                           r"([A-Z][a-z]+\.?\s+\d{1,2},?\s*\d{4})", desc, re.I)
+            if dm:
+                due = dm.group(1).strip()
+
+            # Title = scope up to the EOI sentence, plus the PIN for context.
+            title = re.split(r"\s*(?:The\s+)?Expression of Interest due date",
+                             desc, maxsplit=1, flags=re.I)[0].strip(" .")
+            title = re.sub(r"\s+", " ", title) or desc[:140]
+            full_title = f"{title} (PIN {pin})" if pin else title
+
+            # Link: the row's PDF if present, else the category page.
+            tab = "Preliminary+Ads" if is_preliminary else "Detailed+Ads"
+            link = f"https://bc.dot.ny.gov/?category=engineering&tab={tab}"
+            a = tds[4].find("a", href=True) if len(tds) > 4 else None
+            if a and a.get("href"):
+                href = a["href"]
+                link = ("https://bc.dot.ny.gov" + href
+                        if href.startswith("/") else href)
+
+            key = dnum or pin or full_title.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+
+            if matches(full_title) or matches(desc):
+                out.append(result(source, agency, full_title, link,
+                                  date=date_txt, due=due,
+                                  extra=(f"D# {dnum}" if dnum else "")))
+    return out

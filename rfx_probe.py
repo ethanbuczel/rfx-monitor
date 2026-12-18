@@ -1,64 +1,154 @@
 """
-rfx_probe.py  — one-off diagnostic (run via the RFx Probe workflow).
+rfx_probe.py — BidNet authenticated-search probe (run via the RFx Probe workflow).
 
-Plain requests already works on NYSDOT's new endpoints (confirmed: 200 + the ad
-table). This just dumps their HTML so the parser can be built exactly. The only
-change from last run is making print() Unicode-safe — the page has a document
-emoji that crashed the Windows console last time.
+Goal: map your logged-in BidNet solicitation search so the real scraper can be
+built. It logs in with your credentials, opens the solicitation search, and
+dumps (a) the network/API call that returns the results, (b) the result DOM
+structure, and (c) anything that reveals how the Designing-Services + New York
+filter is passed. Writes nothing, changes nothing.
+
+Needs two GitHub secrets passed as env vars (see rfx_probe.yml):
+    BIDNET_EMAIL      your BidNet login email
+    BIDNET_PASSWORD   your (freshly rotated) BidNet password
 """
 
-import sys
+import os
 import re
-import requests
+import sys
 
-# Windows console is cp1252 and can't encode emoji in the page (e.g. the PDF-link
-# document icon). Force UTF-8 and replace anything unencodable so printing can't
-# crash the run.
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-HEADERS = {
-    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                   "AppleWebKit/537.36 (KHTML, like Gecko) "
-                   "Chrome/125.0 Safari/537.36"),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-    "X-Requested-With": "XMLHttpRequest",
-    "Referer": "https://bc.dot.ny.gov/?category=engineering&tab=Detailed+Ads",
-}
+EMAIL = os.environ.get("BIDNET_EMAIL", "")
+PASSWORD = os.environ.get("BIDNET_PASSWORD", "")
+SEARCH_URL = "https://www.bidnetdirect.com/private/supplier/solicitations/search"
+HOME_URL = "https://www.bidnetdirect.com/"
 
-ENDPOINTS = {
-    "DetailedAds (current RFQs)": "https://bc.dot.ny.gov/Engineering/DetailedAds",
-    "PreliminaryAds (future)": "https://bc.dot.ny.gov/Engineering/PreliminaryAds",
-}
+if not (EMAIL and PASSWORD):
+    print("!! BIDNET_EMAIL / BIDNET_PASSWORD not set. Add them as GitHub secrets "
+          "and make sure rfx_probe.yml passes them as env. Skipping.")
+    sys.exit(0)
 
 
-def dump(label, url):
-    print("\n" + "=" * 76)
-    print(f"{label}  ->  {url}")
-    print("=" * 76)
+def main():
     try:
-        r = requests.get(url, headers=HEADERS, timeout=40, allow_redirects=True)
-    except Exception as e:
-        print(f"FAILED: {e}")
+        from patchright.sync_api import sync_playwright
+    except ImportError:
+        print("patchright not installed — run: py -m pip install patchright")
         return
-    html = r.text
-    print(f"status {r.status_code} | {len(html):,} chars")
-    dnums = sorted(set(re.findall(r"\bD0\d{5}\b", html)))
-    print(f"D0 numbers: {dnums or 'none'}")
-    # Dump from the first <table> through the end of the last </table>, so we see
-    # every row template without the surrounding page chrome.
-    lo = html.lower()
-    s = lo.find("<table")
-    e = lo.rfind("</table>")
-    chunk = html[s:e + 8] if (s != -1 and e != -1) else html[:9000]
-    print(f"--- table HTML ({len(chunk):,} chars) ---")
-    print(chunk)
+
+    api_calls = []
+
+    def on_response(r):
+        try:
+            u = r.url
+            ct = (r.headers or {}).get("content-type", "")
+            interesting = ("json" in ct.lower()
+                           or re.search(r"/solicitations|/search|/supplier", u, re.I))
+            if interesting and "bidnetdirect" in u:
+                body = ""
+                if "json" in ct.lower():
+                    try:
+                        body = r.text()[:800]
+                    except Exception:
+                        body = "(unreadable)"
+                api_calls.append((r.status, ct.split(";")[0], u, body))
+        except Exception:
+            pass
+
+    with sync_playwright() as pw:
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir="./_bidnet_profile", headless=True,
+            no_viewport=True, channel="chrome")
+        page = ctx.new_page()
+        page.on("response", on_response)
+
+        print("=" * 76)
+        print("STEP 1 — open the search (expect a redirect to login if not authed)")
+        print("=" * 76)
+        page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3500)
+        print(f"  landed on: {page.url}")
+
+        # STEP 2 — log in if a login form is present.
+        email_box = page.query_selector(
+            "input[type='email'], input[name*='mail' i], input[id*='mail' i], "
+            "input[name*='user' i], input[id*='user' i]")
+        pass_box = page.query_selector("input[type='password']")
+        print("\n" + "=" * 76)
+        print("STEP 2 — login")
+        print("=" * 76)
+        if email_box and pass_box:
+            print("  login form found — entering credentials")
+            try:
+                email_box.fill(EMAIL)
+                pass_box.fill(PASSWORD)
+                btn = page.query_selector(
+                    "button[type='submit'], input[type='submit'], "
+                    "button:has-text('Log'), button:has-text('Sign')")
+                if btn:
+                    btn.click()
+                else:
+                    pass_box.press("Enter")
+                page.wait_for_timeout(6000)
+            except Exception as e:
+                print(f"  login interaction error: {e}")
+            print(f"  after login, url: {page.url}")
+            # re-open the search now that we're (hopefully) authed
+            page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(4000)
+        else:
+            print("  no login form detected (already authed, or a different flow)")
+
+        try:
+            page.wait_for_load_state("networkidle", timeout=12000)
+        except Exception:
+            pass
+
+        html = page.content()
+        body_txt = re.sub(r"\s+", " ",
+                          page.inner_text("body") if page.query_selector("body") else "")
+
+        print("\n" + "=" * 76)
+        print("STEP 3 — search page state")
+        print("=" * 76)
+        print(f"  final url : {page.url}")
+        print(f"  html chars: {len(html):,}")
+        logged_in = "sign out" in body_txt.lower() or "log out" in body_txt.lower()
+        print(f"  looks logged in (sign-out present): {logged_in}")
+        print(f"  'results found' near: "
+              f"{(re.search(r'\\d[\\d,]*\\s+results? found', body_txt, re.I) or ['(none)'])[0]}")
+        print(f"  body head: {body_txt[:200]!r}")
+
+        print("\n" + "=" * 76)
+        print(f"STEP 4 — network/API calls captured: {len(api_calls)}")
+        print("  (this is how the results are fetched — the real scraper targets it)")
+        print("=" * 76)
+        for status, ct, u, body in api_calls:
+            print(f"  [{status}] {ct}")
+            print(f"    {u}")
+            if body:
+                print(f"    body head: {body[:500]!r}")
+
+        # STEP 5 — dump DOM around the first result so we can parse the cards.
+        print("\n" + "=" * 76)
+        print("STEP 5 — result card HTML (so the parser can be built)")
+        print("=" * 76)
+        m = (re.search(r"closing date", html, re.I)
+             or re.search(r"published date", html, re.I))
+        if m:
+            print(html[max(0, m.start() - 1800):m.start() + 1800])
+        else:
+            print("  no 'closing/published date' marker found in HTML.")
+            print("  --- first 2500 chars of body text ---")
+            print(body_txt[:2500])
+
+        ctx.close()
+
+    print("\nDone. Send the whole output (API calls + result HTML are what matter).")
 
 
 if __name__ == "__main__":
-    for label, url in ENDPOINTS.items():
-        dump(label, url)
-    print("\nDone. Send the whole output.")
+    main()

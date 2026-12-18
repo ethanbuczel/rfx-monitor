@@ -1,0 +1,24 @@
+name: RFx Probe
+
+# One-off diagnostic. Run it by hand from the Actions tab (Run workflow),
+# then download the log and send it over. It writes nothing and commits
+# nothing — it just prints what NYSDOT's new site and BidNet return.
+
+on:
+  workflow_dispatch:   # manual "Run workflow" button only
+
+jobs:
+  probe:
+    runs-on: self-hosted   # your PC, same as the digest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          py -m pip install -r requirements.txt
+          py -m playwright install chromium
+
+      - name: Run probe
+        run: py rfx_probe.py

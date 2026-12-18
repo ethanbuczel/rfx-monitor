@@ -30,6 +30,14 @@ PHRASE_KEYWORDS = [
     "transportation planning", "civil engineering", "engineering services",
     "multimodal", "mobility", "streetscape", "design services",
     "professional engineering", "term agreement", "on-call", "on call",
+    # -- Agent-noun engineering titles: RFQs often name the ROLE ("Civil
+    #    Engineer") rather than "...Engineering" (e.g. Newark HA "RFQ-Civil
+    #    Engineer"). Discipline-specific two-word phrases, so generic
+    #    software/sales/network "engineer" noise can't slip in. --
+    "civil engineer", "structural engineer", "electrical engineer",
+    "transportation engineer", "traffic engineer", "geotechnical engineer",
+    "professional engineer", "consulting engineer", "engineering consultant",
+    "engineering firm",
     # -- ADA / accessibility (added: was missing, caused ADA design-build miss) --
     "curb ramp", "curb ramps", "detectable warning", "pedestrian ramp",
     "ada compliance", "ada transition", "ada upgrade",

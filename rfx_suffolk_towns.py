@@ -88,6 +88,19 @@ WESTCHESTER_BIDNET = [
     #    milling/resurfacing, engineering consultant services).
 ]
 
+# ─── New Jersey Purchasing Group (BidNet) ────────────────────────────────────
+SOURCE_NEWJERSEY = "New Jersey (BidNet)"   # digest section for NJ BidNet bids
+
+# NJ agencies on BidNet (bidnetdirect.com/new-jersey/<slug>). Same platform and
+# HTML as the NY Empire State group, so scrape_bidnet_agency handles them with
+# region="new-jersey". Add BD-relevant NJ agencies here, one line each; a wrong
+# slug just yields 0 + an error — it can't break the others. GPI does multi-
+# state work and PANYNJ puts them in the NJ market, so this is where NJ grows.
+NEWJERSEY_BIDNET = [
+    ("Newark Housing Authority",  "newarkhousingauthority"),   # RFQ-Civil Engineer open Dec 2026
+]
+
+
 # Extra keywords that count ONLY for the small Westchester/village sources. At
 # the village level these phrases are reliably roadway/drainage/sidewalk civil
 # work (e.g. "Franklin Courts Infrastructure Improvements"), but they are too
@@ -125,11 +138,15 @@ def _bidnet_sol_type(title: str, row_text: str = "") -> str:
     return ""
 
 
-def scrape_bidnet_agency(name: str, slug: str, source: str) -> list[dict]:
-    """Generic BidNet / Empire State Purchasing Group scraper for one agency.
-    Reused across Westchester municipalities (and mirrors Brookhaven/Suffolk)."""
+def scrape_bidnet_agency(name: str, slug: str, source: str,
+                         region: str = "new-york") -> list[dict]:
+    """Generic BidNet scraper for one agency landing page. `region` is the
+    BidNet purchasing-group path segment: "new-york" (Empire State Purchasing
+    Group, the default) or "new-jersey" (New Jersey Purchasing Group). Same
+    platform/HTML across groups, so one parser serves Westchester, Suffolk/
+    Brookhaven and NJ agencies alike."""
     out = []
-    url = f"https://www.bidnetdirect.com/new-york/{slug}"
+    url = f"https://www.bidnetdirect.com/{region}/{slug}"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=20)
         resp.raise_for_status()
@@ -412,6 +429,16 @@ def scrape_westchester_all() -> list[dict]:
     out += scrape_westchester_county_portal()
     # NOTE: the Village of Tarrytown site is Cloudflare-protected, so it's
     # scraped via Playwright in _fetch_playwright_towns (not here).
+    return out
+
+
+def scrape_newjersey_all() -> list[dict]:
+    """New Jersey Purchasing Group agencies on BidNet. Same scraper as the NY
+    BidNet agencies, just region="new-jersey"."""
+    out = []
+    for name, slug in NEWJERSEY_BIDNET:
+        out += scrape_bidnet_agency(name, slug, SOURCE_NEWJERSEY,
+                                    region="new-jersey")
     return out
 
 
@@ -977,6 +1004,7 @@ def get_all_suffolk_town_results() -> list[dict]:
     static_results = (
         scrape_suffolk_county()
         + scrape_westchester_all()
+        + scrape_newjersey_all()
         + scrape_brookhaven()
         + scrape_huntington()
         + scrape_smithtown()
@@ -987,7 +1015,7 @@ def get_all_suffolk_town_results() -> list[dict]:
     playwright_results = asyncio.run(_fetch_playwright_towns(diag=diag))
     all_results = static_results + playwright_results
     print(f"[Suffolk Towns] static (Brookhaven/Huntington/Smithtown/4x CivicEngage"
-          f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet): "
+          f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet/NJ-BidNet): "
           f"{len(static_results)} | Playwright (Babylon/Southampton/Islip/"
           f"Tarrytown-village): {len(playwright_results)}")
     return all_results

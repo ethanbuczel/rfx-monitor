@@ -1,15 +1,13 @@
 """
-rfx_probe.py — BidNet authenticated-search probe (run via the RFx Probe workflow).
+rfx_probe.py — BidNet authenticated-search probe v2 (run via RFx Probe workflow).
 
-Goal: map your logged-in BidNet solicitation search so the real scraper can be
-built. It logs in with your credentials, opens the solicitation search, and
-dumps (a) the network/API call that returns the results, (b) the result DOM
-structure, and (c) anything that reveals how the Designing-Services + New York
-filter is passed. Writes nothing, changes nothing.
+v1 hit the /private/ search URL directly and got 403 (no session). This version
+logs in FIRST on the real login page, then opens the search and dumps the API
+call + result HTML. It's also diagnostic: it prints the login-link candidates and
+the login form's field names, so if the selectors are off we learn them in one go.
 
-Needs two GitHub secrets passed as env vars (see rfx_probe.yml):
-    BIDNET_EMAIL      your BidNet login email
-    BIDNET_PASSWORD   your (freshly rotated) BidNet password
+Needs GitHub secrets passed as env (see rfx_probe.yml):
+    BIDNET_EMAIL, BIDNET_PASSWORD   (use a freshly rotated password)
 """
 
 import os
@@ -23,37 +21,50 @@ except Exception:
 
 EMAIL = os.environ.get("BIDNET_EMAIL", "")
 PASSWORD = os.environ.get("BIDNET_PASSWORD", "")
+HOME = "https://www.bidnetdirect.com/"
 SEARCH_URL = "https://www.bidnetdirect.com/private/supplier/solicitations/search"
-HOME_URL = "https://www.bidnetdirect.com/"
+LOGIN_CANDIDATES = [
+    "https://www.bidnetdirect.com/public/authentication/login",
+    "https://www.bidnetdirect.com/login",
+    "https://www.bidnetdirect.com/public/login",
+]
 
 if not (EMAIL and PASSWORD):
-    print("!! BIDNET_EMAIL / BIDNET_PASSWORD not set. Add them as GitHub secrets "
-          "and make sure rfx_probe.yml passes them as env. Skipping.")
+    print("!! BIDNET_EMAIL / BIDNET_PASSWORD not set — add secrets + env. Skipping.")
     sys.exit(0)
+
+
+def find_login_links(page):
+    links = []
+    for a in page.query_selector_all("a[href]"):
+        try:
+            href = a.get_attribute("href") or ""
+            txt = (a.inner_text() or "").strip()
+            if re.search(r"login|sign.?in|authentication|/account", href, re.I) \
+                    or re.search(r"^\s*(log ?in|sign ?in)\s*$", txt, re.I):
+                links.append((txt[:30], href))
+        except Exception:
+            pass
+    return links
 
 
 def main():
     try:
         from patchright.sync_api import sync_playwright
     except ImportError:
-        print("patchright not installed — run: py -m pip install patchright")
-        return
+        print("patchright not installed"); return
 
     api_calls = []
 
     def on_response(r):
         try:
-            u = r.url
-            ct = (r.headers or {}).get("content-type", "")
-            interesting = ("json" in ct.lower()
-                           or re.search(r"/solicitations|/search|/supplier", u, re.I))
-            if interesting and "bidnetdirect" in u:
+            u, ct = r.url, (r.headers or {}).get("content-type", "")
+            if ("bidnetdirect" in u and ("json" in ct.lower()
+                    or re.search(r"/solicitations|/search", u, re.I))):
                 body = ""
                 if "json" in ct.lower():
-                    try:
-                        body = r.text()[:800]
-                    except Exception:
-                        body = "(unreadable)"
+                    try: body = r.text()[:800]
+                    except Exception: body = "(unreadable)"
                 api_calls.append((r.status, ct.split(";")[0], u, body))
         except Exception:
             pass
@@ -65,89 +76,84 @@ def main():
         page = ctx.new_page()
         page.on("response", on_response)
 
-        print("=" * 76)
-        print("STEP 1 — open the search (expect a redirect to login if not authed)")
-        print("=" * 76)
-        page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3500)
-        print(f"  landed on: {page.url}")
+        print("=" * 76 + "\nSTEP 1 — homepage + login-link discovery\n" + "=" * 76)
+        page.goto(HOME, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3000)
+        print(f"  homepage url: {page.url}")
+        for txt, href in find_login_links(page)[:10]:
+            print(f"    login link: {txt!r} -> {href}")
 
-        # STEP 2 — log in if a login form is present.
+        # STEP 2 — reach a login FORM (try candidates until a password box shows)
+        print("\n" + "=" * 76 + "\nSTEP 2 — login\n" + "=" * 76)
+        pass_box = None
+        for url in LOGIN_CANDIDATES:
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(2500)
+            except Exception as e:
+                print(f"  {url} -> nav error {e}"); continue
+            pass_box = page.query_selector("input[type='password']")
+            print(f"  {url} -> status page, password field: {bool(pass_box)}")
+            if pass_box:
+                break
+
+        if not pass_box:
+            print("  !! no login form found at any candidate. Dumping body head:")
+            bt = page.inner_text("body") if page.query_selector("body") else ""
+            print("  " + re.sub(r"\s+", " ", bt)[:400])
+            ctx.close(); return
+
+        # Identify + fill the fields (print their identity for diagnosis).
         email_box = page.query_selector(
             "input[type='email'], input[name*='mail' i], input[id*='mail' i], "
-            "input[name*='user' i], input[id*='user' i]")
-        pass_box = page.query_selector("input[type='password']")
-        print("\n" + "=" * 76)
-        print("STEP 2 — login")
-        print("=" * 76)
-        if email_box and pass_box:
-            print("  login form found — entering credentials")
-            try:
-                email_box.fill(EMAIL)
-                pass_box.fill(PASSWORD)
-                btn = page.query_selector(
-                    "button[type='submit'], input[type='submit'], "
-                    "button:has-text('Log'), button:has-text('Sign')")
-                if btn:
-                    btn.click()
-                else:
-                    pass_box.press("Enter")
-                page.wait_for_timeout(6000)
-            except Exception as e:
-                print(f"  login interaction error: {e}")
-            print(f"  after login, url: {page.url}")
-            # re-open the search now that we're (hopefully) authed
-            page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(4000)
-        else:
-            print("  no login form detected (already authed, or a different flow)")
-
+            "input[name*='user' i], input[id*='user' i], "
+            "input[type='text']:not([type='hidden'])")
+        def ident(el):
+            if not el: return "(none)"
+            return (el.get_attribute("name") or el.get_attribute("id")
+                    or el.get_attribute("type") or "?")
+        print(f"  email field: {ident(email_box)} | password field: {ident(pass_box)}")
         try:
-            page.wait_for_load_state("networkidle", timeout=12000)
-        except Exception:
-            pass
+            email_box.fill(EMAIL)
+            pass_box.fill(PASSWORD)
+            btn = page.query_selector(
+                "button[type='submit'], input[type='submit'], "
+                "button:has-text('Log'), button:has-text('Sign')")
+            print(f"  submit button: {bool(btn)}")
+            (btn.click() if btn else pass_box.press("Enter"))
+            page.wait_for_timeout(6000)
+        except Exception as e:
+            print(f"  login interaction error: {e}")
+        print(f"  after login, url: {page.url}")
 
+        # STEP 3 — open the search now that we have a session
+        print("\n" + "=" * 76 + "\nSTEP 3 — search page\n" + "=" * 76)
+        page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4000)
+        try: page.wait_for_load_state("networkidle", timeout=12000)
+        except Exception: pass
         html = page.content()
-        body_txt = re.sub(r"\s+", " ",
-                          page.inner_text("body") if page.query_selector("body") else "")
-
-        print("\n" + "=" * 76)
-        print("STEP 3 — search page state")
-        print("=" * 76)
+        bt = re.sub(r"\s+", " ",
+                    page.inner_text("body") if page.query_selector("body") else "")
         print(f"  final url : {page.url}")
         print(f"  html chars: {len(html):,}")
-        logged_in = "sign out" in body_txt.lower() or "log out" in body_txt.lower()
-        print(f"  looks logged in (sign-out present): {logged_in}")
-        print(f"  'results found' near: "
-              f"{(re.search(r'\\d[\\d,]*\\s+results? found', body_txt, re.I) or ['(none)'])[0]}")
-        print(f"  body head: {body_txt[:200]!r}")
+        print(f"  logged in (sign-out present): "
+              f"{'sign out' in bt.lower() or 'log out' in bt.lower()}")
+        rf = re.search(r"\d[\d,]*\s+results? found", bt, re.I)
+        print(f"  results found: {rf.group(0) if rf else '(none)'}")
+        print(f"  body head: {bt[:200]!r}")
 
-        print("\n" + "=" * 76)
-        print(f"STEP 4 — network/API calls captured: {len(api_calls)}")
-        print("  (this is how the results are fetched — the real scraper targets it)")
-        print("=" * 76)
-        for status, ct, u, body in api_calls:
-            print(f"  [{status}] {ct}")
-            print(f"    {u}")
-            if body:
-                print(f"    body head: {body[:500]!r}")
+        print("\n" + "=" * 76 + f"\nSTEP 4 — API/search calls: {len(api_calls)}\n" + "=" * 76)
+        for s, ct, u, b in api_calls:
+            print(f"  [{s}] {ct}\n    {u}")
+            if b: print(f"    body head: {b[:500]!r}")
 
-        # STEP 5 — dump DOM around the first result so we can parse the cards.
-        print("\n" + "=" * 76)
-        print("STEP 5 — result card HTML (so the parser can be built)")
-        print("=" * 76)
-        m = (re.search(r"closing date", html, re.I)
-             or re.search(r"published date", html, re.I))
-        if m:
-            print(html[max(0, m.start() - 1800):m.start() + 1800])
-        else:
-            print("  no 'closing/published date' marker found in HTML.")
-            print("  --- first 2500 chars of body text ---")
-            print(body_txt[:2500])
-
+        print("\n" + "=" * 76 + "\nSTEP 5 — result card HTML\n" + "=" * 76)
+        m = re.search(r"closing date|published date", html, re.I)
+        print(html[max(0, m.start() - 1800):m.start() + 1800] if m
+              else "  (no result marker)  body: " + bt[:2000])
         ctx.close()
-
-    print("\nDone. Send the whole output (API calls + result HTML are what matter).")
+    print("\nDone. Send the whole output.")
 
 
 if __name__ == "__main__":

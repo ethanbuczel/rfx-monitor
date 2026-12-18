@@ -34,6 +34,13 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+# NYSDOT's bc.dot.ny.gov Business Center serves its ad tables as AJAX fragments
+# that 403 without the XHR/Referer headers (the real scrapers send these).
+BC_DOT_HEADERS = dict(HEADERS, **{
+    "X-Requested-With": "XMLHttpRequest",
+    "Referer": "https://bc.dot.ny.gov/?category=engineering&tab=Detailed+Ads",
+})
+
 GMAIL_ADDRESS = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
 RECIPIENT = (os.environ.get("RFX_RECIPIENT", "") or GMAIL_ADDRESS)
@@ -42,8 +49,8 @@ SAM_API_KEY = os.environ.get("SAM_API_KEY", "")
 OK, SUS, BROKEN = "OK", "SUSPICIOUS", "BROKEN"
 
 
-def _req(url, timeout=30, **kw):
-    return requests.get(url, headers=HEADERS, timeout=timeout, **kw)
+def _req(url, timeout=30, headers=None, **kw):
+    return requests.get(url, headers=headers or HEADERS, timeout=timeout, **kw)
 
 
 # Each checker returns (status, detail). A checker does a lightweight fetch and
@@ -67,10 +74,11 @@ def check_samgov():
         return BROKEN, f"{type(e).__name__}: {e}"
 
 
-def check_html(url, must_contain=None, min_rows=1, row_sel=None, label=""):
+def check_html(url, must_contain=None, min_rows=1, row_sel=None, label="",
+               headers=None):
     """Generic: fetch an HTML page, confirm it loaded and has expected content."""
     try:
-        r = _req(url)
+        r = _req(url, headers=headers)
         if r.status_code != 200:
             return BROKEN, f"HTTP {r.status_code}"
         body = r.text
@@ -187,16 +195,21 @@ def build_checks():
         ("SAM.gov", lambda: check_samgov()),
         ("NYC CROL", lambda: check_json(
             "https://data.cityofnewyork.us/resource/dg92-zbpx.json?$limit=1")),
+        # NYSDOT moved consultant ads (Dec 2026) to the bc.dot.ny.gov Business
+        # Center. Detailed/Preliminary are AJAX table fragments (need XHR headers
+        # or they 403); design-build is a server-rendered Drupal page. Hit the
+        # real endpoints so an actual 403/404 or structure change is CAUGHT
+        # (calling the fetch fns instead would hide breakage — they swallow
+        # errors and return []).
         ("NYSDOT detail ads", lambda: check_html(
-            "https://www.dot.ny.gov/doing-business/opportunities/eng-detailad",
-            min_rows=1)),
+            "https://bc.dot.ny.gov/Engineering/DetailedAds",
+            min_rows=1, headers=BC_DOT_HEADERS)),
         ("NYSDOT preliminary", lambda: check_html(
-            "https://www.dot.ny.gov/doing-business/opportunities/eng-preliminaryad",
-            min_rows=1)),
+            "https://bc.dot.ny.gov/Engineering/PreliminaryAds",
+            min_rows=1, headers=BC_DOT_HEADERS)),
         ("NYSDOT design-build", lambda: check_html(
-            "https://www.dot.ny.gov/main/business-center/"
-            "potential-design-build-projects", min_rows=0,
-            must_contain="design")),
+            "https://dot.ny.gov/divisions/engineering/project-management/"
+            "resources", min_rows=0, must_contain="design-build")),
         ("NYS Contract Reporter", lambda: check_via_fetch("fetch_nyscr")),
         ("Nassau County", lambda: check_html(
             "https://apex5.nassaucountyny.gov/ords/f?p=533:226", min_rows=1)),
@@ -225,6 +238,9 @@ def build_checks():
             must_contain="solicitation")),
         ("Brookhaven (BidNet)", lambda: check_html(
             "https://www.bidnetdirect.com/new-york/townofbrookhaven",
+            min_rows=0, must_contain="solicitation")),
+        ("Newark HA (NJ BidNet)", lambda: check_html(
+            "https://www.bidnetdirect.com/new-jersey/newarkhousingauthority",
             min_rows=0, must_contain="solicitation")),
         ("Westchester County portal", lambda: check_html(
             "https://rfp.westchestergov.com/rfp/rfps", min_rows=0,

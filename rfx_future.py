@@ -27,8 +27,7 @@ from rfx_common import matches, result
 SOURCE = "Future RFPs"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RFxMonitor/1.0"}
 
-NYSDOT_PRELIM_URL = ("https://www.dot.ny.gov/doing-business/opportunities/"
-                     "eng-preliminaryad")
+NYSDOT_PRELIM_URL = "https://bc.dot.ny.gov/Engineering/PreliminaryAds"
 NYSDOT_DESIGNBUILD_URL = ("https://www.dot.ny.gov/main/business-center/"
                           "potential-design-build-projects")
 NYCDOT_FUTURE_URL = "https://a841-dotwebpcard01.nyc.gov/RFP/Home/Future"
@@ -37,48 +36,30 @@ NYCDOT_CURRENT_URL = "https://a841-dotwebpcard01.nyc.gov/RFP/Home/Current"
 
 # ─── NYSDOT Preliminary Advertisements ────────────────────────────────────────
 def fetch_nysdot_prelim() -> list[dict]:
+    """NYSDOT Preliminary Ads — upcoming/not-yet-advertised consultant work.
+
+    NYSDOT moved these (Dec 2026) to the bc.dot.ny.gov Business Center app. Same
+    table as the current Detailed Ads, just the Preliminary tab (no deadline yet,
+    they're pre-advertisement). Parsing is shared with the Detailed-Ads scraper
+    via rfx_common.parse_bc_dot_ads(is_preliminary=True)."""
+    from rfx_common import parse_bc_dot_ads
+    headers = dict(HEADERS)
+    headers["X-Requested-With"] = "XMLHttpRequest"
+    headers["Referer"] = ("https://bc.dot.ny.gov/?category=engineering"
+                          "&tab=Preliminary+Ads")
     try:
-        from bs4 import BeautifulSoup
-    except ImportError:
-        print("[Future/NYSDOT] beautifulsoup4 not installed — skipping.")
-        return []
-    try:
-        r = requests.get(NYSDOT_PRELIM_URL, headers=HEADERS, timeout=40)
+        r = requests.get(NYSDOT_PRELIM_URL, headers=headers, timeout=40)
         r.raise_for_status()
     except Exception as e:
         print(f"[Future/NYSDOT] error: {e}")
         return []
 
-    soup = BeautifulSoup(r.text, "html.parser")
-    text = soup.get_text(" ", strip=True)
-    text = re.sub(r"\s+", " ", text)
-    out, seen = [], set()
-
-    # Preliminary ads follow: "<Month DD, YYYY> D# D0NNNNN / PIN# <pin>
-    # <description>. Expected to be <funding> funded."  Anchor on the D#/PIN#
-    # pair (nav/breadcrumb text lacks it) and stop the description at "Expected
-    # to be" or the next "D#", so rows don't bleed into each other.
-    ad_re = re.compile(
-        r"(?:([A-Z][a-z]+ \d{1,2},? \d{4})\s+)?"      # optional posting/ad date
-        r"D#\s*([A-Za-z0-9]+)\s*/\s*PIN#\s*([A-Za-z0-9.\-]+)\s+"
-        r"(.+?)"                                        # description (lazy)
-        r"(?=\.?\s*Expected to be|\s+D#\s|$)",
-        re.I)
-    for m in ad_re.finditer(text):
-        ad_date, dnum, pin, desc = (g.strip() if g else "" for g in m.groups())
-        desc = re.sub(r"\s+", " ", desc).strip(" .")
-        if not desc or len(desc) < 8:
-            continue
-        if pin in seen:
-            continue
-        seen.add(pin)
-        if len(desc) > 150:
-            desc = desc[:147] + "..."
-        title = f"{desc} (PIN {pin})"
-        if matches(title):
-            out.append(result(SOURCE, "NYSDOT (Preliminary)", title,
-                              NYSDOT_PRELIM_URL,
-                              due=f"Ad ~{ad_date}" if ad_date else ""))
+    out = parse_bc_dot_ads(r.text, SOURCE, "NYSDOT (Preliminary)",
+                           is_preliminary=True)
+    # Preliminary ads carry no deadline — label the due field as a heads-up.
+    for item in out:
+        if item.get("due") in ("Unknown", "", None):
+            item["due"] = "Upcoming (pre-ad)"
 
     print(f"[Future/NYSDOT] {len(out)} upcoming")
     return out

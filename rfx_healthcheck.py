@@ -71,8 +71,12 @@ def check_samgov():
            f"&postedTo={dt.date.today():%m/%d/%Y}&ncode=541330&limit=1&offset=0")
     try:
         r = _req(url, timeout=40)
+        if r.status_code == 429:
+            # Rate limited — transient (SAM.gov throttles bursts, e.g. when the
+            # health check runs right after the digest's SAM calls). Not broken.
+            return SUS, "HTTP 429 — rate limited (transient, usually clears)"
         if r.status_code != 200:
-            return BROKEN, f"HTTP {r.status_code} (key may be expired)"
+            return BROKEN, f"HTTP {r.status_code} (key may be expired/invalid)"
         data = r.json()
         if "totalRecords" in data:
             return OK, f"API live, {data.get('totalRecords','?')} total records"

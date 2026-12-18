@@ -41,6 +41,13 @@ BC_DOT_HEADERS = dict(HEADERS, **{
     "Referer": "https://bc.dot.ny.gov/?category=engineering&tab=Detailed+Ads",
 })
 
+# dot.ny.gov's Drupal site (design-build page) 403s the full browser-like header
+# set above but serves the minimal UA the real scraper (rfx_future) uses. Mirror
+# that exact UA so the check sees what the pipeline sees, rather than a false 403.
+DOT_NY_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RFxMonitor/1.0",
+}
+
 GMAIL_ADDRESS = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
 RECIPIENT = (os.environ.get("RFX_RECIPIENT", "") or GMAIL_ADDRESS)
@@ -209,7 +216,8 @@ def build_checks():
             min_rows=1, headers=BC_DOT_HEADERS)),
         ("NYSDOT design-build", lambda: check_html(
             "https://dot.ny.gov/divisions/engineering/project-management/"
-            "resources", min_rows=0, must_contain="design-build")),
+            "resources", min_rows=0, must_contain="design-build",
+            headers=DOT_NY_HEADERS)),
         ("NYS Contract Reporter", lambda: check_via_fetch("fetch_nyscr")),
         ("Nassau County", lambda: check_html(
             "https://apex5.nassaucountyny.gov/ords/f?p=533:226", min_rows=1)),

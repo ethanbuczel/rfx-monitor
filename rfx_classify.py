@@ -77,6 +77,12 @@ SHARED_LISTING_URLS = (
                                    # behind Cloudflare — a fetch returns a "Just
                                    # a moment" challenge page, not scope, so skip
                                    # it and judge from the (clean) title instead
+    "bids.islipny.gov",            # login-walled — an unauthenticated fetch
+                                   # returns a login page, not the bid (which was
+                                   # masquerading as "detail" and hiding
+                                   # construction scope). Islip embeds the real
+                                   # blurb as detail_text from its logged-in
+                                   # scrape, so a fetch here is never needed.
 )
 
 
@@ -507,7 +513,9 @@ def _classify_one(item: dict, api_key: str) -> tuple[str, str, bool, bool, bool]
     ("unknown", "", had_detail, False, False) on any problem, so the caller fails
     open."""
     title = item.get("title", "")
-    detail = _fetch_detail_text(item.get("url", ""))
+    # Prefer detail a scraper already captured (e.g. Islip harvests the real bid
+    # blurb from its authenticated session) — otherwise fetch the detail page.
+    detail = item.get("detail_text") or _fetch_detail_text(item.get("url", ""))
     had_detail = bool(detail)
     source_hint = f"[{item.get('source','')} / {item.get('agency','')}]"
     context = f"Title: {title}\nSource: {source_hint}\n"

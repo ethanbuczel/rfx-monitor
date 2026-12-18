@@ -486,12 +486,19 @@ def scrape_newjersey_all() -> list[dict]:
     one's landing page. Falls back to the NEWJERSEY_BIDNET seed list if the
     directory can't be read, so a bad directory fetch can't zero out NJ."""
     import os as _os
-    agencies = _bidnet_group_agencies("new-jersey")
-    if not agencies:
-        agencies = list(NEWJERSEY_BIDNET)
-        print("[NJ BidNet] directory unavailable — using seed list")
+    enumerated = _bidnet_group_agencies("new-jersey")
+    # ALWAYS merge the seed list in. Some NJ agencies (e.g. Newark Housing
+    # Authority) post under /new-jersey/<slug> but are NOT listed in the
+    # participating-buyers directory, so enumeration alone silently drops them.
+    # Union by slug, with enumerated names winning on a tie.
+    enum_slugs = {s for _, s in enumerated}
+    agencies = enumerated + [(n, s) for n, s in NEWJERSEY_BIDNET
+                             if s not in enum_slugs]
+    if not enumerated:
+        print("[NJ BidNet] directory unavailable — seed list only")
     if _os.environ.get("DIAG"):
-        print(f"[NJ BidNet DIAG] {len(agencies)} agencies enumerated")
+        print(f"[NJ BidNet DIAG] {len(enumerated)} enumerated + "
+              f"{len(agencies) - len(enumerated)} seed = {len(agencies)} agencies")
     out = []
     for name, slug in agencies:
         out += scrape_bidnet_agency(name, slug, SOURCE_NEWJERSEY,
@@ -848,8 +855,14 @@ async def scrape_islip(pw, diag: bool = False) -> list[dict]:
                 due = dm.group(1) if dm else "Unknown"
                 if title and matches(text):
                     seen_ids.add(bid_id)
-                    out.append(result(SOURCE, "Town of Islip", title, href,
-                                      due=due))
+                    r = result(SOURCE, "Town of Islip", title, href, due=due)
+                    # The authenticated listing text IS the real solicitation
+                    # blurb. Hand it to the classifier as detail_text so it
+                    # classifies on the ACTUAL scope instead of fetching the
+                    # login-walled bidView URL and reading a useless login page
+                    # (which was letting construction jobs slip past the filter).
+                    r["detail_text"] = re.sub(r"\s+", " ", text).strip()[:1500]
+                    out.append(r)
 
         if diag:
             print(f"[Islip DIAG] logged in OK, harvested {len(out)} matches")

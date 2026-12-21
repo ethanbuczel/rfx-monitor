@@ -89,16 +89,22 @@ def main():
         print(f"From   : {msg.get('From')}")
         print(f"Date   : {msg.get('Date')}")
         print(f"HTML length: {len(html):,}")
-        links = re.findall(r'href="([^"]*solicitations/\d+[^"]*)"', html, re.I)
-        print(f"solicitation links: {len(links)}")
-        for l in links[:8]:
-            print(f"   {l[:130]}")
-        # Dump HTML around the first opportunity so the row template is visible.
-        i = html.lower().find("solicitations/")
-        if i == -1:
-            i = html.lower().find("matching profile")
-        print("--- HTML around first opportunity (3000 chars) ---")
-        print(html[max(0, i - 1200):i + 1800] if i != -1 else html[:2500])
+        # ALL links in the email — to see if the opportunity title links anywhere
+        # and what the URL/tracking format is.
+        all_links = re.findall(r'href="([^"]+)"', html, re.I)
+        print(f"total links: {len(all_links)} — showing all:")
+        for l in all_links:
+            print(f"   {l[:150]}")
+        # Visible text (tags stripped) so the opportunity title/agency/date are clear.
+        text = re.sub(r"<[^>]+>", " ", html)
+        text = re.sub(r"&#160;|&nbsp;", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        print("\n--- visible TEXT of email ---")
+        print(text[:1800])
+        # Raw HTML of the opportunity block (anchor on the section header).
+        i = html.lower().find("matching profile")
+        print("\n--- raw HTML after 'Matching Profile' (2600 chars) ---")
+        print(html[i:i + 2600] if i != -1 else "(marker not found)")
 
     M.logout()
     print("\nDone. Send the whole output.")

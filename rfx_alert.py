@@ -646,9 +646,13 @@ def build_html(results: list[dict]) -> str:
             aside_items.append(r)
 
     # ── Main view: relevant opportunities, grouped by source ──
-    # Sections alphabetical, but always push "Future RFPs" to the very bottom.
+    # Sections alphabetical, then "BidNet Alerts", then "Future RFPs" at the
+    # very bottom (tiers: 0 normal, 1 BidNet, 2 Future).
     def _section_order(kv):
-        return (kv[0] == "Future RFPs", kv[0])
+        name = kv[0]
+        tier = 2 if name == "Future RFPs" else (1 if name == "BidNet Alerts"
+                                                else 0)
+        return (tier, name)
     for source, items in sorted(main_by_source.items(), key=_section_order):
         items.sort(key=_due_sort_key)
         n_new = sum(1 for x in items if x.get("is_new"))

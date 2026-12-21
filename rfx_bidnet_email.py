@@ -38,6 +38,16 @@ _OPP_RE = re.compile(r"/open-solicitation/(\d+)", re.I)
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
 
+def _past_due(due: str, today: datetime.date) -> bool:
+    """True if the due date is strictly before today. Unparseable/Unknown
+    dates return False (keep it — never drop on uncertainty)."""
+    try:
+        return (datetime.datetime.strptime((due or "").strip(),
+                                           "%Y-%m-%d").date() < today)
+    except ValueError:
+        return False
+
+
 def _get_html(msg) -> str:
     parts = msg.walk() if msg.is_multipart() else [msg]
     best = ""
@@ -143,20 +153,27 @@ def get_bidnet_email_results() -> list[dict]:
         except Exception:
             pass
 
-    # Dedup by solicitation ID (the same job can be re-sent across days).
-    seen, deduped = set(), []
+    # Dedup by solicitation ID (same job re-sent across days), and drop
+    # opportunities whose due date has already passed — BidNet keeps emailing
+    # about a job for a while after it closes.
+    today = datetime.date.today()
+    seen, deduped, n_past = set(), [], 0
     for r in out:
         k = r.get("_solid") or r["url"]
         if k in seen:
             continue
         seen.add(k)
+        if _past_due(r.get("due", ""), today):
+            n_past += 1
+            continue
         deduped.append(r)
 
     if os.environ.get("DIAG"):
         for r in deduped:
             print(f"[BidNet Alerts DIAG] {r.get('_solid')} | {r['agency']} | "
                   f"due {r['due']} | {r['title'][:60]}")
-    print(f"[BidNet Alerts] {len(deduped)} opportunities from email")
+    tail = f" ({n_past} past-due dropped)" if n_past else ""
+    print(f"[BidNet Alerts] {len(deduped)} opportunities from email{tail}")
     return deduped
 
 

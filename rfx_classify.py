@@ -217,10 +217,24 @@ _VERTICAL_OVERRIDE_RE = re.compile(
     r"marine|maritime|waterfront|pier|wharf|bulkhead|dredging|dock|pile)\b", re.I)
 
 
+# Building COMPONENTS so unambiguous they're vertical even when an infra word
+# is present — e.g. "Highway Garage Bay Doors Replacement": the garage is a
+# building and "highway" only names the DPW department, so the normal override
+# must NOT rescue it. These bypass _VERTICAL_OVERRIDE_RE.
+_STRONG_VERTICAL_RE = re.compile(
+    r"\b(garage (?:bay )?doors?|bay doors?|overhead doors?|roll-?up doors?|"
+    r"sectional doors?|loading dock doors?|man doors?|"
+    r"garage door replacement)\b", re.I)
+
+
 def _is_vertical(title: str) -> bool:
-    """True when the title is unmistakably building/vertical work AND
-    carries no infrastructure-discipline term that would keep it in scope."""
+    """True when the title is unmistakably building/vertical work. A strong
+    building-component term (garage/bay/overhead doors, …) fires regardless of
+    any infrastructure word; otherwise a general vertical term fires only when
+    no infrastructure-discipline term is present to keep it in scope."""
     t = title or ""
+    if _STRONG_VERTICAL_RE.search(t):
+        return True
     if not _VERTICAL_RE.search(t):
         return False
     return not _VERTICAL_OVERRIDE_RE.search(t)

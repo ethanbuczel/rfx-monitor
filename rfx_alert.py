@@ -804,6 +804,17 @@ def main() -> None:
     except Exception as e:
         print(f"[suffolk towns] module error (continuing without it): {e}")
 
+    # BidNet "New Opportunities Matching Your Profile" alert emails — the only
+    # way to reach PRIVATE buyers (e.g. Newark Housing Authority) that never show
+    # up in BidNet's public directory. Reads your Gmail over IMAP with the same
+    # creds the digest already sends from. No keyword pre-filter: BidNet matched
+    # these to your engineering profile, so the classifier sorts discipline.
+    try:
+        from rfx_bidnet_email import get_bidnet_email_results
+        all_results += get_bidnet_email_results()
+    except Exception as e:
+        print(f"[bidnet email] module error (continuing without it): {e}")
+
     # Upcoming / not-yet-advertised opportunities (heads-up section, sorts last).
     try:
         from rfx_future import get_future_results, get_current_results
@@ -836,6 +847,21 @@ def main() -> None:
         if key not in seen:
             seen.add(key)
             deduped.append(r)
+
+    # Cross-source dedup: if a BidNet-email item has the SAME normalized title as
+    # a job another source already caught, drop the email copy — the real scraper
+    # has the better detail link. Exact-match only, so distinct jobs are never
+    # merged (BidNet titles are often truncated, so this fires rarely and safely).
+    def _norm(t: str) -> str:
+        return re.sub(r"[\s\W]+", " ", t.lower()).strip()
+    non_bidnet_titles = {_norm(r["title"]) for r in deduped
+                         if r["source"] != "BidNet Alerts"}
+    before = len(deduped)
+    deduped = [r for r in deduped if r["source"] != "BidNet Alerts"
+               or _norm(r["title"]) not in non_bidnet_titles]
+    if before != len(deduped):
+        print(f"[bidnet email] dropped {before - len(deduped)} already-seen "
+              f"by another source")
     print(f"=== {len(deduped)} unique matches ===")
 
     # Flag which are new since last run, but always send the full current list.

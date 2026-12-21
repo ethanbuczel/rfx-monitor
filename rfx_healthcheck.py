@@ -41,13 +41,6 @@ BC_DOT_HEADERS = dict(HEADERS, **{
     "Referer": "https://bc.dot.ny.gov/?category=engineering&tab=Detailed+Ads",
 })
 
-# dot.ny.gov's Drupal site (design-build page) 403s the full browser-like header
-# set above but serves the minimal UA the real scraper (rfx_future) uses. Mirror
-# that exact UA so the check sees what the pipeline sees, rather than a false 403.
-DOT_NY_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RFxMonitor/1.0",
-}
-
 GMAIL_ADDRESS = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
 RECIPIENT = (os.environ.get("RFX_RECIPIENT", "") or GMAIL_ADDRESS)
@@ -71,18 +64,49 @@ def check_samgov():
            f"&postedTo={dt.date.today():%m/%d/%Y}&ncode=541330&limit=1&offset=0")
     try:
         r = _req(url, timeout=40)
-        if r.status_code == 429:
-            # Rate limited — transient (SAM.gov throttles bursts, e.g. when the
-            # health check runs right after the digest's SAM calls). Not broken.
-            return SUS, "HTTP 429 — rate limited (transient, usually clears)"
         if r.status_code != 200:
-            return BROKEN, f"HTTP {r.status_code} (key may be expired/invalid)"
+            return BROKEN, f"HTTP {r.status_code} (key may be expired)"
         data = r.json()
         if "totalRecords" in data:
             return OK, f"API live, {data.get('totalRecords','?')} total records"
         return SUS, "200 but no totalRecords field (API shape changed?)"
     except Exception as e:
         return BROKEN, f"{type(e).__name__}: {e}"
+
+
+def check_bidnet_email():
+    """BidNet alert-email source: confirm Gmail IMAP login works and that
+    matching-profile emails are actually arriving. Login failure = BROKEN
+    (creds rotated). Login OK but no emails in the window = SUSPICIOUS (the
+    Gmail filter/label or BidNet subscription may not be flowing yet)."""
+    if not (GMAIL_ADDRESS and GMAIL_APP_PASSWORD):
+        return SUS, "no Gmail creds set"
+    import imaplib
+    label = os.environ.get("BIDNET_GMAIL_LABEL", "RFx-BidNet")
+    try:
+        M = imaplib.IMAP4_SSL("imap.gmail.com")
+        M.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+    except Exception as e:
+        return BROKEN, f"IMAP login failed: {type(e).__name__}: {e}"
+    try:
+        for folder in (f'"{label}"', '"[Gmail]/All Mail"', "INBOX"):
+            st, _ = M.select(folder, readonly=True)
+            if st == "OK":
+                break
+        since = (dt.date.today() - dt.timedelta(days=30)).strftime("%d-%b-%Y")
+        typ, data = M.search(None, f'(SINCE {since} FROM "bidnet")')
+        n = len(data[0].split()) if data and data[0] else 0
+        M.logout()
+    except Exception as e:
+        try:
+            M.logout()
+        except Exception:
+            pass
+        return BROKEN, f"IMAP read failed: {type(e).__name__}: {e}"
+    if n == 0:
+        return SUS, ("login OK, but 0 BidNet emails in 30d — check the Gmail "
+                     "filter/label and that your BidNet profile has categories set")
+    return OK, f"login OK, {n} BidNet alert email(s) in 30d"
 
 
 def check_html(url, must_contain=None, min_rows=1, row_sel=None, label="",
@@ -220,8 +244,7 @@ def build_checks():
             min_rows=1, headers=BC_DOT_HEADERS)),
         ("NYSDOT design-build", lambda: check_html(
             "https://dot.ny.gov/divisions/engineering/project-management/"
-            "resources", min_rows=0, must_contain="design-build",
-            headers=DOT_NY_HEADERS)),
+            "resources", min_rows=0, must_contain="design-build")),
         ("NYS Contract Reporter", lambda: check_via_fetch("fetch_nyscr")),
         ("Nassau County", lambda: check_html(
             "https://apex5.nassaucountyny.gov/ords/f?p=533:226", min_rows=1)),
@@ -254,6 +277,7 @@ def build_checks():
         ("Newark HA (NJ BidNet)", lambda: check_html(
             "https://www.bidnetdirect.com/new-jersey/newarkhousingauthority",
             min_rows=0, must_contain="solicitation")),
+        ("BidNet alert emails", lambda: check_bidnet_email()),
         ("Westchester County portal", lambda: check_html(
             "https://rfp.westchestergov.com/rfp/rfps", min_rows=0,
             must_contain="request")),

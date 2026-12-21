@@ -68,8 +68,15 @@ def check_samgov():
            f"&postedTo={dt.date.today():%m/%d/%Y}&ncode=541330&limit=1&offset=0")
     try:
         r = _req(url, timeout=40)
+        if r.status_code == 429:
+            # 429 = rate-limited (SAM.gov's per-key daily/short-window quota),
+            # not a dead key. The digest uses the key just before this check, so
+            # a back-to-back 429 here is transient — downgrade, don't alarm.
+            return SUS, "HTTP 429 rate-limited (transient / daily quota, not a key problem)"
+        if r.status_code in (401, 403):
+            return BROKEN, f"HTTP {r.status_code} — key invalid or expired"
         if r.status_code != 200:
-            return BROKEN, f"HTTP {r.status_code} (key may be expired)"
+            return BROKEN, f"HTTP {r.status_code}"
         data = r.json()
         if "totalRecords" in data:
             return OK, f"API live, {data.get('totalRecords','?')} total records"

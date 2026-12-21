@@ -1101,7 +1101,9 @@ def get_all_suffolk_town_results() -> list[dict]:
     static_results = (
         scrape_suffolk_county()
         + scrape_westchester_all()
-        + scrape_newjersey_all()
+        # NJ BidNet disabled — focusing on NY BidNet (private NY work comes via
+        # the BidNet alert emails). To re-enable, uncomment the line below.
+        # + scrape_newjersey_all()
         + scrape_brookhaven()
         + scrape_huntington()
         + scrape_civicengage_all()
@@ -1111,7 +1113,7 @@ def get_all_suffolk_town_results() -> list[dict]:
     playwright_results = asyncio.run(_fetch_playwright_towns(diag=diag))
     all_results = static_results + playwright_results
     print(f"[Suffolk Towns] static (Brookhaven/Huntington/4x CivicEngage"
-          f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet/NJ-BidNet): "
+          f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet): "
           f"{len(static_results)} | Playwright (Babylon/Southampton/Islip/"
           f"Tarrytown-village/Smithtown): {len(playwright_results)}")
     return all_results

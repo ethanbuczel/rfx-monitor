@@ -335,9 +335,11 @@ def build_checks():
         ("Brookhaven (BidNet)", lambda: check_html(
             "https://www.bidnetdirect.com/new-york/townofbrookhaven",
             min_rows=0, must_contain="solicitation")),
-        ("Newark HA (NJ BidNet)", lambda: check_html(
-            "https://www.bidnetdirect.com/new-jersey/newarkhousingauthority",
-            min_rows=0, must_contain="solicitation")),
+        # NJ BidNet disabled in the digest — re-enable this check alongside
+        # scrape_newjersey_all() if NJ coverage comes back.
+        # ("Newark HA (NJ BidNet)", lambda: check_html(
+        #     "https://www.bidnetdirect.com/new-jersey/newarkhousingauthority",
+        #     min_rows=0, must_contain="solicitation")),
         ("BidNet alert emails", lambda: check_bidnet_email()),
         ("Westchester County portal", lambda: check_html(
             "https://rfp.westchestergov.com/rfp/rfps", min_rows=0,

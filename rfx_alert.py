@@ -20,6 +20,7 @@ RUN:   py rfx_alert.py
 import os
 import re
 import sys
+import time
 import json
 import smtplib
 import datetime as dt
@@ -170,8 +171,30 @@ def fetch_samgov() -> list[dict]:
                                  # 2nd page and silently dropped tail records.
                 "offset": offset,
             }
+            # SAM.gov throttles per-key in a short window (a digest + health
+            # check back-to-back can trip it). A 429 isn't a dead key, so retry
+            # with a short backoff rather than silently dropping all federal
+            # jobs for the run. Respect Retry-After when present; cap the wait.
+            r = None
+            for attempt in range(3):
+                try:
+                    r = requests.get(base, params=params, headers=HEADERS,
+                                     timeout=40)
+                except Exception as e:
+                    print(f"[SAM.gov] request error (ncode {ncode}): {e}")
+                    r = None
+                    break
+                if r.status_code == 429 and attempt < 2:
+                    ra = r.headers.get("Retry-After", "")
+                    wait = min(int(ra) if ra.isdigit() else (attempt + 1) * 10, 30)
+                    print(f"[SAM.gov] 429 rate-limited (ncode {ncode}); retrying "
+                          f"in {wait}s (attempt {attempt + 1}/3)")
+                    time.sleep(wait)
+                    continue
+                break
+            if r is None:
+                break
             try:
-                r = requests.get(base, params=params, headers=HEADERS, timeout=40)
                 if _diag:
                     print(f"[SAM DIAG] ncode={ncode} offset={offset} "
                           f"HTTP={r.status_code}")

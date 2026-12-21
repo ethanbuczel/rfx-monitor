@@ -40,6 +40,10 @@ BC_DOT_HEADERS = dict(HEADERS, **{
     "X-Requested-With": "XMLHttpRequest",
     "Referer": "https://bc.dot.ny.gov/?category=engineering&tab=Detailed+Ads",
 })
+# dot.ny.gov (the Drupal design-build page) serves this minimal UA but 403s a
+# full browser UA. Must match rfx_future.HEADERS, which the real fetcher uses.
+DOT_NY_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                "RFxMonitor/1.0"}
 
 GMAIL_ADDRESS = os.environ.get("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
@@ -242,9 +246,13 @@ def build_checks():
         ("NYSDOT preliminary", lambda: check_html(
             "https://bc.dot.ny.gov/Engineering/PreliminaryAds",
             min_rows=1, headers=BC_DOT_HEADERS)),
+        # dot.ny.gov's WAF serves a MINIMAL user-agent but 403s a full browser
+        # one — so this must use the same minimal UA the real fetcher uses
+        # (rfx_future.HEADERS), or it reports a false 403 while the fetch works.
         ("NYSDOT design-build", lambda: check_html(
             "https://dot.ny.gov/divisions/engineering/project-management/"
-            "resources", min_rows=0, must_contain="design-build")),
+            "resources", min_rows=0, must_contain="design-build",
+            headers=DOT_NY_HEADERS)),
         ("NYS Contract Reporter", lambda: check_via_fetch("fetch_nyscr")),
         ("Nassau County", lambda: check_html(
             "https://apex5.nassaucountyny.gov/ords/f?p=533:226", min_rows=1)),

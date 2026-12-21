@@ -153,11 +153,20 @@ def get_bidnet_email_results() -> list[dict]:
         except Exception:
             pass
 
-    # Dedup by solicitation ID (same job re-sent across days), and drop
-    # opportunities whose due date has already passed — BidNet keeps emailing
-    # about a job for a while after it closes.
+    # Vertical/building filter: BidNet matches by broad NIGP category, so it
+    # emails building jobs (roof, facade, HVAC, interior) that Ethan's branch
+    # doesn't do. Drop those at the source so they never appear from BidNet,
+    # regardless of LLM mode. The classifier's _is_vertical has the infra-term
+    # override, so roadway/drainage/structural/marine work is never dropped.
+    try:
+        from rfx_classify import _is_vertical
+    except Exception:
+        _is_vertical = lambda t: False
+
+    # Dedup by solicitation ID (same job re-sent across days); drop past-due
+    # opportunities (BidNet keeps emailing after close) and vertical/building.
     today = datetime.date.today()
-    seen, deduped, n_past = set(), [], 0
+    seen, deduped, n_past, n_vert = set(), [], 0, 0
     for r in out:
         k = r.get("_solid") or r["url"]
         if k in seen:
@@ -166,13 +175,23 @@ def get_bidnet_email_results() -> list[dict]:
         if _past_due(r.get("due", ""), today):
             n_past += 1
             continue
+        if _is_vertical(r.get("title", "")):
+            n_vert += 1
+            if os.environ.get("DIAG"):
+                print(f"[BidNet Alerts DIAG] drop vertical: {r['title'][:70]}")
+            continue
         deduped.append(r)
 
     if os.environ.get("DIAG"):
         for r in deduped:
             print(f"[BidNet Alerts DIAG] {r.get('_solid')} | {r['agency']} | "
                   f"due {r['due']} | {r['title'][:60]}")
-    tail = f" ({n_past} past-due dropped)" if n_past else ""
+    bits = []
+    if n_past:
+        bits.append(f"{n_past} past-due")
+    if n_vert:
+        bits.append(f"{n_vert} vertical")
+    tail = f" ({', '.join(bits)} dropped)" if bits else ""
     print(f"[BidNet Alerts] {len(deduped)} opportunities from email{tail}")
     return deduped
 

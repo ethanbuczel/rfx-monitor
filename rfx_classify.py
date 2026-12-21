@@ -77,12 +77,6 @@ SHARED_LISTING_URLS = (
                                    # behind Cloudflare — a fetch returns a "Just
                                    # a moment" challenge page, not scope, so skip
                                    # it and judge from the (clean) title instead
-    "bids.islipny.gov",            # login-walled — an unauthenticated fetch
-                                   # returns a login page, not the bid (which was
-                                   # masquerading as "detail" and hiding
-                                   # construction scope). Islip embeds the real
-                                   # blurb as detail_text from its logged-in
-                                   # scrape, so a fetch here is never needed.
 )
 
 
@@ -204,8 +198,11 @@ def _is_construction_category(item: dict) -> bool:
 # marine/port is now IN. The AI prompt also reflects this; this gate just makes
 # the clear building title-only cases grey instead of lingering yellow.
 _VERTICAL_RE = re.compile(
-    r"\b(building envelope|exterior wall|"
-    r"curtain wall|facade|roofing|re-?roof(?:ing)?|roof replacement|"
+    r"\b(building envelope|"
+    r"exterior\s+(?:wall|replacement|renovation|repair|restoration|improvement)s?|"
+    r"curtain wall|facade|roofs?|roofing|re-?roof(?:ing)?|"
+    r"window\s+(?:and\s+door\s+)?replacement|"
+    r"masonry(?:\s+(?:restoration|repair|pointing))?|re-?pointing|parapet|"
     r"waterproofing|hvac|mechanical design|interior fit[- ]?out|"
     r"interior renovation|tenant alteration|tenant fit|elevator|escalator|"
     r"asbestos|lead paint|lead abatement|abatement)\b", re.I)
@@ -513,9 +510,7 @@ def _classify_one(item: dict, api_key: str) -> tuple[str, str, bool, bool, bool]
     ("unknown", "", had_detail, False, False) on any problem, so the caller fails
     open."""
     title = item.get("title", "")
-    # Prefer detail a scraper already captured (e.g. Islip harvests the real bid
-    # blurb from its authenticated session) — otherwise fetch the detail page.
-    detail = item.get("detail_text") or _fetch_detail_text(item.get("url", ""))
+    detail = _fetch_detail_text(item.get("url", ""))
     had_detail = bool(detail)
     source_hint = f"[{item.get('source','')} / {item.get('agency','')}]"
     context = f"Title: {title}\nSource: {source_hint}\n"

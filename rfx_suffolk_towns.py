@@ -486,19 +486,12 @@ def scrape_newjersey_all() -> list[dict]:
     one's landing page. Falls back to the NEWJERSEY_BIDNET seed list if the
     directory can't be read, so a bad directory fetch can't zero out NJ."""
     import os as _os
-    enumerated = _bidnet_group_agencies("new-jersey")
-    # ALWAYS merge the seed list in. Some NJ agencies (e.g. Newark Housing
-    # Authority) post under /new-jersey/<slug> but are NOT listed in the
-    # participating-buyers directory, so enumeration alone silently drops them.
-    # Union by slug, with enumerated names winning on a tie.
-    enum_slugs = {s for _, s in enumerated}
-    agencies = enumerated + [(n, s) for n, s in NEWJERSEY_BIDNET
-                             if s not in enum_slugs]
-    if not enumerated:
-        print("[NJ BidNet] directory unavailable — seed list only")
+    agencies = _bidnet_group_agencies("new-jersey")
+    if not agencies:
+        agencies = list(NEWJERSEY_BIDNET)
+        print("[NJ BidNet] directory unavailable — using seed list")
     if _os.environ.get("DIAG"):
-        print(f"[NJ BidNet DIAG] {len(enumerated)} enumerated + "
-              f"{len(agencies) - len(enumerated)} seed = {len(agencies)} agencies")
+        print(f"[NJ BidNet DIAG] {len(agencies)} agencies enumerated")
     out = []
     for name, slug in agencies:
         out += scrape_bidnet_agency(name, slug, SOURCE_NEWJERSEY,
@@ -617,15 +610,17 @@ def scrape_huntington() -> list[dict]:
 
 # ─── 3. Town of Smithtown (News Flash RSS feed, static) ───────────────────────
 
-def scrape_smithtown() -> list[dict]:
-    """Smithtown posts bids to its CivicPlus 'News Flash' feed. The page itself
-    is JS-rendered, but the RSS feed is clean XML — parse that instead.
+async def scrape_smithtown(pw, diag: bool = False) -> list[dict]:
+    """Smithtown posts bids to its CivicPlus 'News Flash' RSS feed. The whole
+    site now sits behind a Cloudflare managed challenge, so plain requests (and
+    feedparser) get a 'Just a moment...' JS page instead of XML and silently
+    return nothing. So clear Cloudflare in a real browser, then fetch the RSS
+    in-page so it rides the cleared cf_clearance cookie and returns raw XML.
     NOTE: this feed is a GENERAL news feed (bids + advisories + announcements),
     so non-solicitation news items are filtered out — otherwise things like
     'Traffic Advisory: Overnight Bridge Maintenance' (a road-closure notice,
     not a bid) leak in as fake opportunities."""
     import feedparser
-    out = []
     feed_url = "https://www.smithtownny.gov/RSSFeed.aspx?ModID=1&CID=All-newsflash.xml"
     # Phrases that mark a NEWS/ADVISORY post rather than a solicitation.
     NEWS_MARKERS = (
@@ -635,8 +630,48 @@ def scrape_smithtown() -> list[dict]:
         "town board", "recap", "celebrat", "award ceremony", "proclamation",
         "holiday", "schedule change", "office closed", "will be closed",
     )
+    SOLICIT_MARKERS = ("bid", "rfp", "rfq", "request for", "proposal",
+                       "invitation to", "solicitation", "ifb", "rfi",
+                       "notice to bidders", "sealed")
+    CHALLENGE = ("just a moment", "security verification",
+                 "verify you are human", "checking your browser",
+                 "enable javascript and cookies")
+    raw = ""
+    browser = await pw.chromium.launch(headless=True)
+    ctx = await browser.new_context(user_agent=HEADERS["User-Agent"],
+                                    locale="en-US")
+    page = await ctx.new_page()
     try:
-        feed = feedparser.parse(feed_url, request_headers=HEADERS)
+        await page.goto("https://www.smithtownny.gov/", timeout=45000,
+                        wait_until="domcontentloaded")
+        for _ in range(8):
+            try:
+                await page.wait_for_load_state("networkidle", timeout=6000)
+            except Exception:
+                pass
+            body = (await page.inner_text("body")) or ""
+            if (not any(c in body[:500].lower() for c in CHALLENGE)
+                    and len(body.strip()) > 120):
+                break
+            await page.wait_for_timeout(2500)
+        # Cloudflare cleared — fetch the RSS in-page (reuses cf_clearance cookie).
+        raw = await page.evaluate(
+            """async (u) => { try {
+                 const r = await fetch(u, {credentials:'include'});
+                 return await r.text();
+               } catch (e) { return ''; } }""", feed_url)
+    except Exception as e:
+        print(f"[Smithtown] Error: {e}")
+    finally:
+        await browser.close()
+    if diag:
+        head = re.sub(r"\s+", " ", raw)[:120]
+        looks_xml = ("<item" in raw.lower() or "<rss" in raw.lower())
+        print(f"[Smithtown] fetched {len(raw)} chars; looks_xml={looks_xml}; "
+              f"head={head!r}")
+    out = []
+    if raw:
+        feed = feedparser.parse(raw)
         for entry in feed.entries:
             title = entry.get("title", "").strip()
             link = entry.get("link", feed_url)
@@ -646,16 +681,11 @@ def scrape_smithtown() -> list[dict]:
             if any(m in blob for m in NEWS_MARKERS):
                 continue
             # Require some solicitation signal so only real bids pass.
-            SOLICIT_MARKERS = ("bid", "rfp", "rfq", "request for", "proposal",
-                               "invitation to", "solicitation", "ifb", "rfi",
-                               "notice to bidders", "sealed")
             if not any(s in blob for s in SOLICIT_MARKERS):
                 continue
             if title and matches(title, summary):
                 out.append(result(SOURCE, "Town of Smithtown", title, link,
                                   date=entry.get("published", "")))
-    except Exception as e:
-        print(f"[Smithtown] Error: {e}")
     return out
 
 
@@ -855,14 +885,8 @@ async def scrape_islip(pw, diag: bool = False) -> list[dict]:
                 due = dm.group(1) if dm else "Unknown"
                 if title and matches(text):
                     seen_ids.add(bid_id)
-                    r = result(SOURCE, "Town of Islip", title, href, due=due)
-                    # The authenticated listing text IS the real solicitation
-                    # blurb. Hand it to the classifier as detail_text so it
-                    # classifies on the ACTUAL scope instead of fetching the
-                    # login-walled bidView URL and reading a useless login page
-                    # (which was letting construction jobs slip past the filter).
-                    r["detail_text"] = re.sub(r"\s+", " ", text).strip()[:1500]
-                    out.append(r)
+                    out.append(result(SOURCE, "Town of Islip", title, href,
+                                      due=due))
 
         if diag:
             print(f"[Islip DIAG] logged in OK, harvested {len(out)} matches")
@@ -1060,13 +1084,14 @@ async def scrape_southampton(pw, diag: bool = False) -> list[dict]:
 
 async def _fetch_playwright_towns(diag: bool = False) -> list[dict]:
     async with async_playwright() as pw:
-        babylon, southampton, islip, tarrytown = await asyncio.gather(
+        babylon, southampton, islip, tarrytown, smithtown = await asyncio.gather(
             scrape_babylon(pw),
             scrape_southampton(pw, diag=diag),
             scrape_islip(pw, diag=diag),
             scrape_tarrytown_village(pw, diag=diag),
+            scrape_smithtown(pw, diag=diag),
         )
-    return babylon + southampton + islip + tarrytown
+    return babylon + southampton + islip + tarrytown + smithtown
 
 
 def get_all_suffolk_town_results() -> list[dict]:
@@ -1079,17 +1104,16 @@ def get_all_suffolk_town_results() -> list[dict]:
         + scrape_newjersey_all()
         + scrape_brookhaven()
         + scrape_huntington()
-        + scrape_smithtown()
         + scrape_civicengage_all()
         + scrape_north_hempstead()
         + scrape_oyster_bay()
     )
     playwright_results = asyncio.run(_fetch_playwright_towns(diag=diag))
     all_results = static_results + playwright_results
-    print(f"[Suffolk Towns] static (Brookhaven/Huntington/Smithtown/4x CivicEngage"
+    print(f"[Suffolk Towns] static (Brookhaven/Huntington/4x CivicEngage"
           f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet/NJ-BidNet): "
           f"{len(static_results)} | Playwright (Babylon/Southampton/Islip/"
-          f"Tarrytown-village): {len(playwright_results)}")
+          f"Tarrytown-village/Smithtown): {len(playwright_results)}")
     return all_results
 
 

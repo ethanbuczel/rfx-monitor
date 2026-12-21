@@ -113,6 +113,52 @@ def check_bidnet_email():
     return OK, f"login OK, {n} BidNet alert email(s) in 30d"
 
 
+def check_smithtown():
+    """Smithtown's RSS sits behind Cloudflare, so plain requests get the JS
+    challenge. Mirror the scraper: clear Cloudflare in a real browser, then
+    fetch the RSS in-page (reusing the cleared cookie) and confirm it's XML."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return SUS, "playwright not installed"
+    feed_url = ("https://www.smithtownny.gov/RSSFeed.aspx"
+                "?ModID=1&CID=All-newsflash.xml")
+    CHALLENGE = ("just a moment", "security verification",
+                 "verify you are human", "checking your browser",
+                 "enable javascript and cookies")
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch(headless=True)
+            pg = b.new_context(user_agent=HEADERS["User-Agent"],
+                               locale="en-US").new_page()
+            pg.goto("https://www.smithtownny.gov/", timeout=45000,
+                    wait_until="domcontentloaded")
+            for _ in range(8):
+                try:
+                    pg.wait_for_load_state("networkidle", timeout=6000)
+                except Exception:
+                    pass
+                body = pg.inner_text("body") or ""
+                if (not any(c in body[:500].lower() for c in CHALLENGE)
+                        and len(body.strip()) > 120):
+                    break
+                pg.wait_for_timeout(2500)
+            raw = pg.evaluate(
+                """async (u) => { try {
+                     const r = await fetch(u, {credentials:'include'});
+                     return await r.text();
+                   } catch (e) { return ''; } }""", feed_url)
+            b.close()
+        low = (raw or "").lower()
+        if any(c in low[:500] for c in CHALLENGE):
+            return BROKEN, "Cloudflare challenge not cleared"
+        if "<item" in low or "<rss" in low:
+            return OK, f"RSS reachable via CF-clear ({len(raw)} chars)"
+        return SUS, f"CF cleared but no RSS items ({len(raw)} chars)"
+    except Exception as e:
+        return BROKEN, f"{type(e).__name__}: {e}"
+
+
 def check_html(url, must_contain=None, min_rows=1, row_sel=None, label="",
                headers=None):
     """Generic: fetch an HTML page, confirm it loaded and has expected content."""
@@ -290,9 +336,7 @@ def build_checks():
             "https://rfp.westchestergov.com/rfp/rfps", min_rows=0,
             must_contain="request")),
         # Town sites
-        ("Smithtown (RSS)", lambda: check_html(
-            "https://www.smithtownny.gov/RSSFeed.aspx?ModID=1&CID=All-newsflash.xml",
-            min_rows=0, must_contain="rss")),
+        ("Smithtown (RSS)", lambda: check_smithtown()),
         ("Huntington", lambda: check_html(
             "https://www.huntingtonny.gov/Bids/RFPs", min_rows=0)),
         ("Hempstead", lambda: check_html(

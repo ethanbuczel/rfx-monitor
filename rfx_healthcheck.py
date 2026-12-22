@@ -354,6 +354,10 @@ def build_checks():
             "https://www.shelterislandtown.gov/Bids.aspx", min_rows=0)),
         ("Sleepy Hollow", lambda: check_html(
             "https://www.sleepyhollowny.gov/Bids.aspx", min_rows=0)),
+        ("Greenburgh", lambda: check_html(
+            "https://greenburghny.com/Bids.aspx", min_rows=0)),
+        ("Yorktown", lambda: check_html(
+            "https://yorktownny.gov/bids_rfps", min_rows=0)),
     ]
 
 

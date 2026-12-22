@@ -438,6 +438,8 @@ def scrape_westchester_all() -> list[dict]:
         out += scrape_bidnet_agency(name, slug, SOURCE_WESTCHESTER)
     out += scrape_westchester_county_portal()
     out += scrape_sleepy_hollow()
+    out += scrape_greenburgh()
+    out += scrape_yorktown()
     # NOTE: the Village of Tarrytown site is Cloudflare-protected, so it's
     # scraped via Playwright in _fetch_playwright_towns (not here).
     return out
@@ -740,14 +742,12 @@ def scrape_civicengage_all() -> list[dict]:
     return out
 
 
-# ─── Village of Sleepy Hollow (Westchester — CivicPlus /Bids.aspx) ────────────
-# Tarrytown's neighbor and a steady source of civil/traffic/environmental design
-# RFPs (streetscapes, RiverWalk, sewer studies). It uses the standard CivicPlus
-# Bid Postings module, but it also links some RFPs straight to DocumentCenter
-# PDFs, so catch BOTH link styles (bidID= and /DocumentCenter/View/).
-def scrape_sleepy_hollow() -> list[dict]:
+# ─── CivicPlus own-site /Bids.aspx scraper (own site, NOT BidNet) ─────────────
+# Reusable for any municipality on the CivicPlus "Bid Postings" module. It
+# catches BOTH link styles the module uses: standard bidID= posting links, and
+# RFPs linked straight to DocumentCenter PDFs.
+def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
     out = []
-    base = "https://www.sleepyhollowny.gov"
     url = f"{base}/Bids.aspx"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=20)
@@ -771,10 +771,62 @@ def scrape_sleepy_hollow() -> list[dict]:
                 href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
             if matches(title):
                 seen.add(key)
-                out.append(result(SOURCE_WESTCHESTER, "Village of Sleepy Hollow",
-                                  title, href))
+                out.append(result(source, name, title, href))
     except Exception as e:
-        print(f"[Sleepy Hollow] Error: {e}")
+        print(f"[{name}] Error: {e}")
+    return out
+
+
+# Tarrytown's neighbor — a steady source of civil/traffic/environmental design
+# RFPs (streetscapes, RiverWalk, sewer studies).
+def scrape_sleepy_hollow() -> list[dict]:
+    return scrape_civicplus_bids("Village of Sleepy Hollow",
+                                 "https://www.sleepyhollowny.gov",
+                                 SOURCE_WESTCHESTER)
+
+
+# Town of Greenburgh — CONTAINS Tarrytown/Sleepy Hollow. Posts to its own
+# CivicPlus Bids page (greenburghny.com/Bids.aspx), with heavy civil/traffic
+# work: roadway/intersection studies, sidewalk design, water, pump stations.
+def scrape_greenburgh() -> list[dict]:
+    return scrape_civicplus_bids("Town of Greenburgh",
+                                 "https://greenburghny.com",
+                                 SOURCE_WESTCHESTER)
+
+
+# ─── Town of Yorktown (own site — custom bids table, NOT BidNet) ─────────────
+# yorktownny.gov/bids_rfps renders one HTML table (Title | Closing Date |
+# Status | Files | View). Keep only rows whose Status says Open.
+def scrape_yorktown() -> list[dict]:
+    out = []
+    base = "https://yorktownny.gov"
+    url = f"{base}/bids_rfps"
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for row in soup.find_all("tr"):
+            cells = row.find_all("td")
+            if len(cells) < 2:
+                continue
+            texts = [c.get_text(" ", strip=True) for c in cells]
+            full = " ".join(texts)
+            if "open" not in full.lower():      # skip Closed/Awarded/Cancelled
+                continue
+            title = texts[0].strip()
+            if not title or len(title) < 8:
+                continue
+            dm = re.search(r"(\d{1,2}/\d{1,2}/\d{2,4})", full)
+            due = dm.group(1) if dm else "Unknown"
+            link = row.find("a", href=True)
+            href = link["href"] if link else url
+            if not href.startswith("http"):
+                href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
+            if matches(title):
+                out.append(result(SOURCE_WESTCHESTER, "Town of Yorktown",
+                                  title, href, due=due))
+    except Exception as e:
+        print(f"[Yorktown] Error: {e}")
     return out
 
 

@@ -37,6 +37,7 @@ Usage:
 import asyncio
 import re
 import time
+from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright, TimeoutError as PWTimeout
@@ -750,19 +751,32 @@ def scrape_civicengage_all() -> list[dict]:
 # (sometimes "Closing:" / "Bid Opening:" / "Due:"). Walk up from the title link
 # to the bid's container and pull that date.
 _CIVICPLUS_DUE_RE = re.compile(
-    r"(?:clos(?:es|ing)|bid opening|due|deadline)\s*:?\s*"
-    r"(\d{1,2}/\d{1,2}/\d{2,4})", re.I)
+    r"(?:clos(?:es?|ing)(?:\s+date)?|bid\s+opening|due(?:\s+date)?|deadline)"
+    r"\s*:?\s*(\d{1,2}/\d{1,2}/\d{2,4})", re.I)
 
 
 def _civicplus_due(link) -> str:
-    node = link
-    for _ in range(6):
-        node = node.parent
+    # CivicPlus shows the deadline as "Closes: <date>" just after the title in
+    # the bid entry, but the exact nesting varies (ancestor vs sibling block).
+    # Primary: scan the text that FOLLOWS the title link in document order (the
+    # first Closes/Closing/Due date after it belongs to this bid). Fallback:
+    # walk up the ancestors.
+    after = ""
+    for t in link.find_all_next(string=True):
+        after += " " + str(t)
+        if len(after) > 1500:
+            break
+    m = _CIVICPLUS_DUE_RE.search(after)
+    if m:
+        return m.group(1)
+    node = link.parent
+    for _ in range(12):
         if node is None:
             break
         m = _CIVICPLUS_DUE_RE.search(node.get_text(" ", strip=True))
         if m:
             return m.group(1)
+        node = node.parent
     return "Unknown"
 
 
@@ -787,8 +801,7 @@ def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
             if key in seen:
                 continue
             seen.add(key)
-            if not href.startswith("http"):
-                href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
+            href = urljoin(url, href)
             if matches(title):
                 out.append(result(source, name, title, href,
                                   due=_civicplus_due(link)))
@@ -856,9 +869,8 @@ def _parse_yorktown(html: str, diag: bool = False) -> list[dict]:
             continue
         due = f"{dm.group(1)}/{dm.group(2)}/{dm.group(3)}"
         link = row.find("a", href=True)
-        href = link["href"] if link else base + "/bids_rfps"
-        if not href.startswith("http"):
-            href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
+        href = urljoin(base + "/bids_rfps", link["href"]) if link \
+            else base + "/bids_rfps"
         if matches(title):
             out.append(result(SOURCE_WESTCHESTER, "Town of Yorktown",
                               title, href, due=due))

@@ -767,13 +767,12 @@ def _civicplus_due(link) -> str:
 
 
 def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
-    out = []
+    out, seen = [], set()
     url = f"{base}/Bids.aspx"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=20)
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
-        seen = set()
         for link in soup.find_all("a", href=True):
             href = link["href"]
             low = href.lower()
@@ -787,15 +786,17 @@ def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
             key = low.split("bidid=")[1].split("&")[0] if is_bid else low
             if key in seen:
                 continue
+            seen.add(key)
             if not href.startswith("http"):
                 href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
             if matches(title):
-                seen.add(key)
                 out.append(result(source, name, title, href,
                                   due=_civicplus_due(link)))
     except Exception as e:
         print(f"[{name}] Error: {e}")
-    print(f"[{name}] {len(out)} match(es) from {url}")
+    # "N match(es) of M bids" — M=0 means the page had no bid links (empty or
+    # parse miss); M>0 with N=0 means bids exist but none hit our keywords.
+    print(f"[{name}] {len(out)} match(es) of {len(seen)} bids from {url}")
     return out
 
 
@@ -821,23 +822,39 @@ def scrape_greenburgh() -> list[dict]:
 # Status | Files | View). The site sits behind a Cloudflare challenge, so plain
 # requests get a "Just a moment..." page — load it in a real browser and wait
 # the challenge out, then parse the table. Keep only rows whose Status says Open.
-def _parse_yorktown(html: str) -> list[dict]:
+def _parse_yorktown(html: str, diag: bool = False) -> list[dict]:
+    # Yorktown groups its bids table under collapsible section HEADERS (OPEN /
+    # CLOSED / AWARDED / CANCELLED), so a row does NOT carry its own "Open"
+    # label. Instead, treat a row as OPEN when its closing date is today or
+    # later. Closed/awarded rows have past dates; rows with no date aren't live
+    # solicitations.
+    import datetime as _dt
     out = []
     base = "https://yorktownny.gov"
+    today = _dt.date.today()
     soup = BeautifulSoup(html, "html.parser")
-    for row in soup.find_all("tr"):
-        cells = row.find_all("td")
+    rows = soup.find_all("tr")
+    for row in rows:
+        cells = row.find_all(["td", "th"])
         if len(cells) < 2:
             continue
         texts = [c.get_text(" ", strip=True) for c in cells]
-        full = " ".join(texts)
-        if "open" not in full.lower():          # skip Closed/Awarded/Cancelled
-            continue
         title = texts[0].strip()
         if not title or len(title) < 8:
             continue
-        dm = re.search(r"(\d{1,2}/\d{1,2}/\d{2,4})", full)
-        due = dm.group(1) if dm else "Unknown"
+        full = " ".join(texts)
+        dm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", full)
+        if not dm:
+            continue                        # no closing date -> not a live row
+        mo, da, yr = int(dm.group(1)), int(dm.group(2)), int(dm.group(3))
+        yr += 2000 if yr < 100 else 0
+        try:
+            close = _dt.date(yr, mo, da)
+        except ValueError:
+            continue
+        if close < today:                   # past deadline -> closed
+            continue
+        due = f"{dm.group(1)}/{dm.group(2)}/{dm.group(3)}"
         link = row.find("a", href=True)
         href = link["href"] if link else base + "/bids_rfps"
         if not href.startswith("http"):
@@ -845,6 +862,8 @@ def _parse_yorktown(html: str) -> list[dict]:
         if matches(title):
             out.append(result(SOURCE_WESTCHESTER, "Town of Yorktown",
                               title, href, due=due))
+    if diag:
+        print(f"[Yorktown] parsed {len(rows)} table rows, {len(out)} open match(es)")
     return out
 
 
@@ -880,7 +899,7 @@ async def scrape_yorktown(pw, diag: bool = False) -> list[dict]:
         print(f"[Yorktown] Error: {e}")
     finally:
         await browser.close()
-    results = _parse_yorktown(html) if html else []
+    results = _parse_yorktown(html, diag=diag) if html else []
     print(f"[Yorktown] {len(results)} match(es)")
     return results
 

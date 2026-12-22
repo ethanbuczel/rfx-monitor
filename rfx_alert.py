@@ -84,8 +84,29 @@ NYSDOT_URL = "https://bc.dot.ny.gov/Engineering/DetailedAds"
 # your counties + Status=Open). Results are listed as-is, no extra keyword
 # filter, since you've already filtered server-side. Set None to disable.
 # NYS Contract Reporter — filtered to your full NYSDOT Region 8/10/11 county
-# footprint (15 counties), Status=Open, Category 5; keyword filter narrows further.
-NYSCR_URL = "https://www.nyscr.ny.gov/Ads/Search?Skip=0&UseBookmarks=&UseNotifications=&UseProfile=&SubcontractId=&DivisionId=&Status=Open&Keyword=&DateFilter=All&GovernmentId=&Categories%5B%5D=5&Counties%5B%5D=31&Counties%5B%5D=53&Counties%5B%5D=4&Counties%5B%5D=25&Counties%5B%5D=32&Counties%5B%5D=42&Counties%5B%5D=44&Counties%5B%5D=14&Counties%5B%5D=15&Counties%5B%5D=37&Counties%5B%5D=41&Counties%5B%5D=45&Counties%5B%5D=54&Counties%5B%5D=57&Counties%5B%5D=61&Top=50&Sort=Category"
+# footprint (15 counties), Status=Open; keyword filter narrows further. NYSCR has
+# TWO filter axes, so we query THREE slices and merge/dedup by CR#:
+#   Categories[]=5      — Architectural, Engineering & Surveying
+#   Classifications[]=2 — Consulting & Other Services
+#   Classifications[]=3 — Construction Professional Services (CEI/CM/design)
+# The Classification axis catches design/CEI/CM ads filed under construction
+# categories that the single AE&S category misses. Construction-contractor noise
+# that rides along is greyed out by rfx_classify.
+_NYSCR_COUNTIES = [31, 53, 4, 25, 32, 42, 44, 14, 15, 37, 41, 45, 54, 57, 61]
+
+
+def _nyscr_url(filter_param: str) -> str:
+    counties = "".join(f"&Counties%5B%5D={c}" for c in _NYSCR_COUNTIES)
+    return ("https://www.nyscr.ny.gov/Ads/Search?Skip=0&Status=Open"
+            f"&DateFilter=All&{filter_param}{counties}&Top=50&Sort=-DateIssued")
+
+
+NYSCR_URLS = [
+    _nyscr_url("Categories%5B%5D=5"),
+    _nyscr_url("Classifications%5B%5D=2"),
+    _nyscr_url("Classifications%5B%5D=3"),
+]
+NYSCR_URL = NYSCR_URLS[0]   # kept for any backward references
 
 # Nassau County formal solicitation board (Oracle APEX, but server-rendered so
 # it scrapes statically). Keeps Open + Amended, drops Closed. Set None to disable.
@@ -391,73 +412,79 @@ def fetch_nysdot() -> list[dict]:
 
 # ─── NYS Contract Reporter ────────────────────────────────────────────────────
 def fetch_nyscr() -> list[dict]:
-    if not NYSCR_URL:
+    if not NYSCR_URLS:
         return []
     try:
         from bs4 import BeautifulSoup
     except ImportError:
         print("[NYSCR] beautifulsoup4 not installed — skipping.")
         return []
-    try:
-        r = requests.get(NYSCR_URL, headers=HEADERS, timeout=40)
-        r.raise_for_status()
-    except Exception as e:
-        print(f"[NYSCR] error: {e}")
-        return []
 
     import re
-    soup = BeautifulSoup(r.text, "html.parser")
     out, seen = [], set()
-
-    # Each result card holds its title in a div whose `title` attribute starts
-    # with "Full Title:". The CR# is in a sibling div under a "CR#:" label.
-    title_divs = soup.find_all(
-        "div", title=lambda t: bool(t) and t.strip().lower().startswith("full title:"))
-    for d in title_divs:
-        title = d.get_text(" ", strip=True)
-        if not title or title in seen:
+    for url in NYSCR_URLS:
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=40)
+            r.raise_for_status()
+        except Exception as e:
+            print(f"[NYSCR] error on a slice: {e}")
             continue
-        # Keyword filter: the category URL filter alone lets non-engineering
-        # ads through, so gate on our keywords like every other source.
-        if not matches(title):
-            continue
-        seen.add(title)
-        # Find the CR# in the NEAREST ancestor that actually contains one, so each
-        # card gets its own number (walking a fixed number of levels up landed on a
-        # shared container and gave every ad the first card's CR#).
-        cr = ""
-        card = d
-        for _ in range(8):
-            card = card.parent
-            if card is None:
-                break
-            txt = card.get_text(" ", strip=True)
-            if "CR#:" in txt:
-                m = re.search(r"CR#:\s*(\d+)", txt)
-                if m:
-                    cr = m.group(1)
-                break
-        # Pull a due date from the card if one is shown (label varies), else Unknown.
-        card_txt = ""
-        c2 = d
-        for _ in range(8):
-            c2 = c2.parent
-            if c2 is None:
-                break
-            if "CR#:" in c2.get_text(" ", strip=True):
-                card_txt = c2.get_text(" ", strip=True)
-                break
-        dm = re.search(r"(?:due date|bid due|closing)[:\s]*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})",
-                       card_txt, re.I)
-        due = dm.group(1) if dm else "Unknown"
-        # Link to a CR#-keyword search so it narrows to this one ad (the full ad
-        # view still needs your NYSCR login, but this lands on the right record).
-        link = (f"https://www.nyscr.ny.gov/Ads/Search?Status=All&Keyword={cr}"
-                if cr else NYSCR_URL)
-        out.append(result("NYS Contract Reporter", "NYS", title, link,
-                          due=due, extra=f"CR# {cr}" if cr else ""))
+        soup = BeautifulSoup(r.text, "html.parser")
 
-    print(f"[NYSCR] {len(out)} ads")
+        # Each result card holds its title in a div whose `title` attribute
+        # starts with "Full Title:". The CR# is in a sibling div under "CR#:".
+        title_divs = soup.find_all(
+            "div", title=lambda t: bool(t) and t.strip().lower().startswith("full title:"))
+        for d in title_divs:
+            title = d.get_text(" ", strip=True)
+            if not title:
+                continue
+            # Keyword filter: the URL filter alone lets non-engineering ads
+            # through, so gate on our keywords like every other source.
+            if not matches(title):
+                continue
+            # Find the CR# in the NEAREST ancestor that contains one, so each
+            # card gets its own number (a fixed walk-up landed on a shared
+            # container and gave every ad the first card's CR#).
+            cr = ""
+            card = d
+            for _ in range(8):
+                card = card.parent
+                if card is None:
+                    break
+                txt = card.get_text(" ", strip=True)
+                if "CR#:" in txt:
+                    m = re.search(r"CR#:\s*(\d+)", txt)
+                    if m:
+                        cr = m.group(1)
+                    break
+            # Dedup by CR# across the three slices (an ad can carry both a
+            # category and a classification), falling back to title.
+            key = cr or title
+            if key in seen:
+                continue
+            seen.add(key)
+            # Pull a due date from the card if one is shown, else Unknown.
+            card_txt = ""
+            c2 = d
+            for _ in range(8):
+                c2 = c2.parent
+                if c2 is None:
+                    break
+                if "CR#:" in c2.get_text(" ", strip=True):
+                    card_txt = c2.get_text(" ", strip=True)
+                    break
+            dm = re.search(r"(?:due date|bid due|closing)[:\s]*([0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4})",
+                           card_txt, re.I)
+            due = dm.group(1) if dm else "Unknown"
+            # Link to a CR#-keyword search so it narrows to this one ad (the full
+            # ad view still needs your NYSCR login, but it lands on the record).
+            link = (f"https://www.nyscr.ny.gov/Ads/Search?Status=All&Keyword={cr}"
+                    if cr else url)
+            out.append(result("NYS Contract Reporter", "NYS", title, link,
+                              due=due, extra=f"CR# {cr}" if cr else ""))
+
+    print(f"[NYSCR] {len(out)} ads (AE&S + Consulting + Construction Prof. Svcs)")
     return out
 
 

@@ -437,6 +437,7 @@ def scrape_westchester_all() -> list[dict]:
     for name, slug in WESTCHESTER_BIDNET:
         out += scrape_bidnet_agency(name, slug, SOURCE_WESTCHESTER)
     out += scrape_westchester_county_portal()
+    out += scrape_sleepy_hollow()
     # NOTE: the Village of Tarrytown site is Cloudflare-protected, so it's
     # scraped via Playwright in _fetch_playwright_towns (not here).
     return out
@@ -736,6 +737,44 @@ def scrape_civicengage_all() -> list[dict]:
     out = []
     for name, url, source in CIVICENGAGE_TOWNS:
         out += scrape_civicengage_town(name, url, source)
+    return out
+
+
+# ─── Village of Sleepy Hollow (Westchester — CivicPlus /Bids.aspx) ────────────
+# Tarrytown's neighbor and a steady source of civil/traffic/environmental design
+# RFPs (streetscapes, RiverWalk, sewer studies). It uses the standard CivicPlus
+# Bid Postings module, but it also links some RFPs straight to DocumentCenter
+# PDFs, so catch BOTH link styles (bidID= and /DocumentCenter/View/).
+def scrape_sleepy_hollow() -> list[dict]:
+    out = []
+    base = "https://www.sleepyhollowny.gov"
+    url = f"{base}/Bids.aspx"
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        seen = set()
+        for link in soup.find_all("a", href=True):
+            href = link["href"]
+            low = href.lower()
+            is_bid = "bidid=" in low
+            is_doc = "/documentcenter/view/" in low
+            if not (is_bid or is_doc):
+                continue
+            title = link.get_text(" ", strip=True)
+            if not title or len(title) < 8:
+                continue
+            key = low.split("bidid=")[1].split("&")[0] if is_bid else low
+            if key in seen:
+                continue
+            if not href.startswith("http"):
+                href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
+            if matches(title):
+                seen.add(key)
+                out.append(result(SOURCE_WESTCHESTER, "Village of Sleepy Hollow",
+                                  title, href))
+    except Exception as e:
+        print(f"[Sleepy Hollow] Error: {e}")
     return out
 
 

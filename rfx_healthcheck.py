@@ -352,6 +352,8 @@ def build_checks():
             "https://hempsteadny.gov/Bids.aspx", min_rows=0)),
         ("Shelter Island", lambda: check_html(
             "https://www.shelterislandtown.gov/Bids.aspx", min_rows=0)),
+        ("Sleepy Hollow", lambda: check_html(
+            "https://www.sleepyhollowny.gov/Bids.aspx", min_rows=0)),
     ]
 
 

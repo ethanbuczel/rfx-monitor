@@ -795,6 +795,7 @@ def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
                                   due=_civicplus_due(link)))
     except Exception as e:
         print(f"[{name}] Error: {e}")
+    print(f"[{name}] {len(out)} match(es) from {url}")
     return out
 
 
@@ -879,7 +880,9 @@ async def scrape_yorktown(pw, diag: bool = False) -> list[dict]:
         print(f"[Yorktown] Error: {e}")
     finally:
         await browser.close()
-    return _parse_yorktown(html) if html else []
+    results = _parse_yorktown(html) if html else []
+    print(f"[Yorktown] {len(results)} match(es)")
+    return results
 
 
 # ─── Town of Oyster Bay (WordPress "Doing Business" page, static) ─────────────
@@ -1259,9 +1262,10 @@ def get_all_suffolk_town_results() -> list[dict]:
     playwright_results = asyncio.run(_fetch_playwright_towns(diag=diag))
     all_results = static_results + playwright_results
     print(f"[Suffolk Towns] static (Brookhaven/Huntington/4x CivicEngage"
-          f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet): "
-          f"{len(static_results)} | Playwright (Babylon/Southampton/Islip/"
-          f"Tarrytown-village/Smithtown): {len(playwright_results)}")
+          f"+Hempstead/NorthHempstead/OysterBay/Westchester-BidNet/"
+          f"SleepyHollow/Greenburgh): {len(static_results)} | "
+          f"Playwright (Babylon/Southampton/Islip/Tarrytown-village/"
+          f"Smithtown/Yorktown): {len(playwright_results)}")
     return all_results
 
 

@@ -166,6 +166,46 @@ def check_smithtown():
         return BROKEN, f"{type(e).__name__}: {e}"
 
 
+def check_yorktown():
+    """yorktownny.gov sits behind Cloudflare, so plain requests get the JS
+    challenge. Mirror the scraper: clear Cloudflare in a real browser, then
+    confirm the bids page actually rendered."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return SUS, "playwright not installed"
+    url = "https://yorktownny.gov/bids_rfps"
+    CHALLENGE = ("just a moment", "security verification",
+                 "verify you are human", "checking your browser",
+                 "enable javascript and cookies")
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch(headless=True)
+            pg = b.new_context(user_agent=HEADERS["User-Agent"],
+                               locale="en-US").new_page()
+            pg.goto(url, timeout=45000, wait_until="domcontentloaded")
+            for _ in range(8):
+                try:
+                    pg.wait_for_load_state("networkidle", timeout=6000)
+                except Exception:
+                    pass
+                body = pg.inner_text("body") or ""
+                if (not any(c in body[:500].lower() for c in CHALLENGE)
+                        and len(body.strip()) > 120):
+                    break
+                pg.wait_for_timeout(2500)
+            body = pg.inner_text("body") or ""
+            b.close()
+        low = body.lower()
+        if any(c in low[:500] for c in CHALLENGE):
+            return BROKEN, "Cloudflare challenge not cleared"
+        if "bid" in low or "rfp" in low:
+            return OK, f"bids page reachable via CF-clear ({len(body)} chars)"
+        return SUS, f"CF cleared but page looks empty ({len(body)} chars)"
+    except Exception as e:
+        return BROKEN, f"{type(e).__name__}: {e}"
+
+
 def check_html(url, must_contain=None, min_rows=1, row_sel=None, label="",
                headers=None):
     """Generic: fetch an HTML page, confirm it loaded and has expected content."""
@@ -356,8 +396,7 @@ def build_checks():
             "https://www.sleepyhollowny.gov/Bids.aspx", min_rows=0)),
         ("Greenburgh", lambda: check_html(
             "https://greenburghny.com/Bids.aspx", min_rows=0)),
-        ("Yorktown", lambda: check_html(
-            "https://yorktownny.gov/bids_rfps", min_rows=0)),
+        ("Yorktown", lambda: check_yorktown()),
     ]
 
 

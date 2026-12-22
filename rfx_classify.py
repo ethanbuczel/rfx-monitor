@@ -158,6 +158,34 @@ _CONSTRUCTION_TITLE_RE = re.compile(
     r"demolition|structural concrete|concrete work|roof replacement|"
     r"steel erection|deck replacement|superstructure|replacement of)\b", re.I)
 
+# GOODS / NON-DESIGN LABOR. Commodity supply ("PVC Material & Fittings",
+# aggregate/asphalt/salt supply) and pure labor services ("General Construction
+# Services", tree/snow removal, janitorial, mowing) are never engineering work —
+# but municipalities often wrap them in an "On-Call"/"Term" structure, which the
+# eng-hint list reads as a services lead. So these must override the eng-hint and
+# drop to Not Design Work. Scoped tightly to avoid real design jobs: it needs a
+# specific goods/labor phrase, never bare "materials" (which would hit "material
+# testing") or bare "construction services" (which would hit "construction
+# management/inspection services").
+_GOODS_LABOR_RE = re.compile(
+    r"(materials?\s*(?:&|and|/)?\s*fittings?"              # PVC Material & Fittings
+    r"|general construction services?"                     # construction labor
+    r"|(?:tree|snow|ice|debris|garbage|refuse|waste|leaf)\s+"
+    r"(?:removal|collection|pickup)"
+    r"|janitorial|custodial|mowing|grounds(?:keeping| maintenance)"
+    r"|landscap\w*\s+maintenance|lawn\s+(?:care|maintenance)"
+    r"|(?:pipe|fittings?|aggregate|ready-?mix(?:ed)?|asphalt|stone|gravel|"
+    r"rock salt|road salt|sand|lumber|guide ?rail|guard ?rail|signs?)\s+"
+    r"(?:supply|materials?))",
+    re.I)
+
+
+def _is_goods_or_labor(title: str) -> bool:
+    """True when the title names a commodity/goods purchase or a pure
+    non-design labor service — not engineering, even with an on-call wrapper."""
+    return bool(_GOODS_LABOR_RE.search(title or ""))
+
+
 # Green infrastructure: the firm DESIGNS it, it doesn't INSTALL it. A title that
 # names green (stormwater) infrastructure but carries no design/engineering signal
 # is the installation/construction of it (e.g. "Installation of green infrastructure
@@ -644,6 +672,17 @@ def classify_results(results: list[dict]) -> list[dict]:
             reason = "vertical/building work; not in branch's scope"
             forced_out = True
             n_vert += 1
+
+        # GOODS / NON-DESIGN LABOR → NOT DESIGN WORK. Runs regardless of the
+        # eng-hint, so an "On-Call"/"Term" wrapper can't rescue a commodity
+        # supply or construction-labor bid. Safe from the title alone, so it
+        # forces out even title-only items (no title-only rescue below).
+        if (not forced_out and _PROMPT_BUILDER is _traffic_prompt
+                and _is_goods_or_labor(title)):
+            verdict = "not_relevant"
+            reason = "goods/commodity or non-design labor service; not design/engineering"
+            forced_out = True
+            n_constr += 1
 
         is_rfp = item.get("sol_type") == "RFP"
         if (not forced_out and _PROMPT_BUILDER is _traffic_prompt

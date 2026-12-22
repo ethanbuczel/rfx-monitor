@@ -439,9 +439,9 @@ def scrape_westchester_all() -> list[dict]:
     out += scrape_westchester_county_portal()
     out += scrape_sleepy_hollow()
     out += scrape_greenburgh()
-    out += scrape_yorktown()
-    # NOTE: the Village of Tarrytown site is Cloudflare-protected, so it's
-    # scraped via Playwright in _fetch_playwright_towns (not here).
+    # NOTE: the Village of Tarrytown and Town of Yorktown sites are
+    # Cloudflare-protected, so they're scraped via Playwright in
+    # _fetch_playwright_towns (not here).
     return out
 
 
@@ -746,6 +746,26 @@ def scrape_civicengage_all() -> list[dict]:
 # Reusable for any municipality on the CivicPlus "Bid Postings" module. It
 # catches BOTH link styles the module uses: standard bidID= posting links, and
 # RFPs linked straight to DocumentCenter PDFs.
+# CivicPlus shows each bid's deadline below the title as "Closes: <date>"
+# (sometimes "Closing:" / "Bid Opening:" / "Due:"). Walk up from the title link
+# to the bid's container and pull that date.
+_CIVICPLUS_DUE_RE = re.compile(
+    r"(?:clos(?:es|ing)|bid opening|due|deadline)\s*:?\s*"
+    r"(\d{1,2}/\d{1,2}/\d{2,4})", re.I)
+
+
+def _civicplus_due(link) -> str:
+    node = link
+    for _ in range(6):
+        node = node.parent
+        if node is None:
+            break
+        m = _CIVICPLUS_DUE_RE.search(node.get_text(" ", strip=True))
+        if m:
+            return m.group(1)
+    return "Unknown"
+
+
 def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
     out = []
     url = f"{base}/Bids.aspx"
@@ -771,7 +791,8 @@ def scrape_civicplus_bids(name: str, base: str, source: str) -> list[dict]:
                 href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
             if matches(title):
                 seen.add(key)
-                out.append(result(source, name, title, href))
+                out.append(result(source, name, title, href,
+                                  due=_civicplus_due(link)))
     except Exception as e:
         print(f"[{name}] Error: {e}")
     return out
@@ -794,40 +815,71 @@ def scrape_greenburgh() -> list[dict]:
                                  SOURCE_WESTCHESTER)
 
 
-# ─── Town of Yorktown (own site — custom bids table, NOT BidNet) ─────────────
+# ─── Town of Yorktown (own site — custom bids table, behind Cloudflare) ──────
 # yorktownny.gov/bids_rfps renders one HTML table (Title | Closing Date |
-# Status | Files | View). Keep only rows whose Status says Open.
-def scrape_yorktown() -> list[dict]:
+# Status | Files | View). The site sits behind a Cloudflare challenge, so plain
+# requests get a "Just a moment..." page — load it in a real browser and wait
+# the challenge out, then parse the table. Keep only rows whose Status says Open.
+def _parse_yorktown(html: str) -> list[dict]:
     out = []
     base = "https://yorktownny.gov"
-    url = f"{base}/bids_rfps"
+    soup = BeautifulSoup(html, "html.parser")
+    for row in soup.find_all("tr"):
+        cells = row.find_all("td")
+        if len(cells) < 2:
+            continue
+        texts = [c.get_text(" ", strip=True) for c in cells]
+        full = " ".join(texts)
+        if "open" not in full.lower():          # skip Closed/Awarded/Cancelled
+            continue
+        title = texts[0].strip()
+        if not title or len(title) < 8:
+            continue
+        dm = re.search(r"(\d{1,2}/\d{1,2}/\d{2,4})", full)
+        due = dm.group(1) if dm else "Unknown"
+        link = row.find("a", href=True)
+        href = link["href"] if link else base + "/bids_rfps"
+        if not href.startswith("http"):
+            href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
+        if matches(title):
+            out.append(result(SOURCE_WESTCHESTER, "Town of Yorktown",
+                              title, href, due=due))
+    return out
+
+
+async def scrape_yorktown(pw, diag: bool = False) -> list[dict]:
+    url = "https://yorktownny.gov/bids_rfps"
+    CHALLENGE = ("just a moment", "security verification",
+                 "verify you are human", "checking your browser",
+                 "enable javascript and cookies")
+    browser = await pw.chromium.launch(headless=True)
+    ctx = await browser.new_context(user_agent=HEADERS["User-Agent"],
+                                    locale="en-US")
+    page = await ctx.new_page()
+    html = ""
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for row in soup.find_all("tr"):
-            cells = row.find_all("td")
-            if len(cells) < 2:
-                continue
-            texts = [c.get_text(" ", strip=True) for c in cells]
-            full = " ".join(texts)
-            if "open" not in full.lower():      # skip Closed/Awarded/Cancelled
-                continue
-            title = texts[0].strip()
-            if not title or len(title) < 8:
-                continue
-            dm = re.search(r"(\d{1,2}/\d{1,2}/\d{2,4})", full)
-            due = dm.group(1) if dm else "Unknown"
-            link = row.find("a", href=True)
-            href = link["href"] if link else url
-            if not href.startswith("http"):
-                href = base + ("" if href.startswith("/") else "/") + href.lstrip("/")
-            if matches(title):
-                out.append(result(SOURCE_WESTCHESTER, "Town of Yorktown",
-                                  title, href, due=due))
+        await page.goto(url, timeout=45000, wait_until="domcontentloaded")
+        for _ in range(8):
+            try:
+                await page.wait_for_load_state("networkidle", timeout=6000)
+            except Exception:
+                pass
+            body = (await page.inner_text("body")) or ""
+            if (not any(c in body[:500].lower() for c in CHALLENGE)
+                    and len(body.strip()) > 120):
+                break
+            await page.wait_for_timeout(2500)
+        html = await page.content()
+        if diag:
+            head = re.sub(r"\s+", " ", (await page.inner_text("body")))[:160]
+            cleared = not any(c in head.lower() for c in CHALLENGE)
+            print(f"[Yorktown] loaded {len(html)} chars; "
+                  f"cloudflare_cleared={cleared}")
     except Exception as e:
         print(f"[Yorktown] Error: {e}")
-    return out
+    finally:
+        await browser.close()
+    return _parse_yorktown(html) if html else []
 
 
 # ─── Town of Oyster Bay (WordPress "Doing Business" page, static) ─────────────
@@ -1175,14 +1227,17 @@ async def scrape_southampton(pw, diag: bool = False) -> list[dict]:
 
 async def _fetch_playwright_towns(diag: bool = False) -> list[dict]:
     async with async_playwright() as pw:
-        babylon, southampton, islip, tarrytown, smithtown = await asyncio.gather(
+        (babylon, southampton, islip, tarrytown, smithtown,
+         yorktown) = await asyncio.gather(
             scrape_babylon(pw),
             scrape_southampton(pw, diag=diag),
             scrape_islip(pw, diag=diag),
             scrape_tarrytown_village(pw, diag=diag),
             scrape_smithtown(pw, diag=diag),
+            scrape_yorktown(pw, diag=diag),
         )
-    return babylon + southampton + islip + tarrytown + smithtown
+    return (babylon + southampton + islip + tarrytown + smithtown
+            + yorktown)
 
 
 def get_all_suffolk_town_results() -> list[dict]:
